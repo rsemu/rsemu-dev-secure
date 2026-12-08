@@ -154,12 +154,12 @@ mod link;
 #[cfg(test)]
 mod tests;
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::fmt;
 
 pub use app::{
     APPLICATION_ID, MAX_COM_BUFFER, Version, algo, cmd, dtype, err, lcs, oid, public_key_der,
@@ -833,8 +833,8 @@ impl Shared {
 
     /// The master finished writing `state.wbuf` to `state.reg`.
     fn commit_write(meter: &EntropyMeter, state: &mut State) {
-        let data = core::mem::take(&mut state.wbuf);
-        let overflow = core::mem::replace(&mut state.overflow, false);
+        let data = ::core::mem::take(&mut state.wbuf);
+        let overflow = ::core::mem::replace(&mut state.overflow, false);
         if data.is_empty() && !overflow {
             // A register address alone selects what the next read returns.
             return;

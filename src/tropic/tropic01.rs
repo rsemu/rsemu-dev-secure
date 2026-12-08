@@ -138,12 +138,12 @@
 
 #![allow(clippy::doc_markdown)]
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt;
 
 use purecrypto::cipher::{Aes256, Gcm};
 use purecrypto::ec::ecdsa::EcdsaPrivateKey;
@@ -1017,7 +1017,7 @@ impl State {
 
     /// Apply a restart whose response has been read (DS §6.6).
     fn restart_now(&mut self) {
-        let kind = core::mem::take(&mut self.restart);
+        let kind = ::core::mem::take(&mut self.restart);
         self.restart_armed = false;
         self.end_session();
         self.queue.clear();
@@ -1220,7 +1220,7 @@ impl State {
             self.reply(STATUS_GEN_ERR, &[]);
             return;
         }
-        let packet = core::mem::take(&mut self.l3_rx);
+        let packet = ::core::mem::take(&mut self.l3_rx);
         // DS §7.3.5 Note: the L2 acknowledgement of the last chunk, then the
         // L3 result as a second response.
         self.reply(STATUS_REQ_OK, &[]);
@@ -1681,7 +1681,7 @@ impl SpiSlave for Shared {
                 state.tx_pos = 0;
                 state.out = state.chip_status();
             } else {
-                let rx = core::mem::take(&mut state.rx);
+                let rx = ::core::mem::take(&mut state.rx);
                 state.tx.clear();
                 state.tx_pos = 0;
                 if state.restart_armed {

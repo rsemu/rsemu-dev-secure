@@ -70,11 +70,11 @@
 //! up, a recording of one replays to the same state hash with the same
 //! responses, and a board whose reader has no channel refuses to build.
 
+use ::core::fmt;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt;
 
 use crate::core::error::Result;
 use crate::core::hosts::{HostKind, HostObjects};
@@ -101,7 +101,7 @@ pub const KIND: HostKind = HostKind::door("st25dv-rf", make_sink);
 ///
 /// # Errors
 ///
-/// [`crate::Error::Config`] if another kind of host object already holds that
+/// [`crate::core::Error::Config`] if another kind of host object already holds that
 /// name, or if `hosts` is sealed onto a recorder that has no channel for it.
 pub fn open(hosts: &HostObjects, name: &str) -> Result<Arc<Reader>> {
     hosts.open(KIND, name, Reader::new)
@@ -169,7 +169,7 @@ pub fn sink(reader: &Arc<Reader>) -> Arc<dyn InputSink> {
 /// What [`KIND`] carries so that [`HostObjects::seal`] can wire this reader to
 /// a recorder without the caller having to name it. `None` means something
 /// that is not a [`Reader`] is filed under `st25dv-rf`.
-fn make_sink(object: &Arc<dyn core::any::Any + Send + Sync>) -> Option<Arc<dyn InputSink>> {
+fn make_sink(object: &Arc<dyn ::core::any::Any + Send + Sync>) -> Option<Arc<dyn InputSink>> {
     Some(sink(&Arc::clone(object).downcast::<Reader>().ok()?))
 }
 

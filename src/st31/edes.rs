@@ -29,9 +29,9 @@
 //! observable on a healthy chip and are not modelled, operations complete at
 //! once (`Busy` reads 0, `Done` sets), and `WFE` completion pulses `event`.
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use core::fmt;
 
 use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
 use crate::core::error::{BusError, Result};

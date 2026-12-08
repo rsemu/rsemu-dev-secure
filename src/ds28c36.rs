@@ -140,11 +140,11 @@
 //! domain's present tick. Busy times are in microseconds of a 1 MHz domain,
 //! times `exec-scale` (see [`BusyTimes`]).
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt;
 
 use purecrypto::ec::ecdh::EcdhPrivateKey;
 use purecrypto::ec::ecdsa::{EcdsaPrivateKey, EcdsaPublicKey, Signature};
@@ -259,9 +259,9 @@ pub const PAGE_GPIO: u8 = 29;
 pub const PAGE_PUBKEY_S: u8 = 30;
 
 /// Where the 8-byte random field sits on page 28 (spec §5.1).
-pub const ROM_RANDOM_FIELD: core::ops::Range<usize> = 4..12;
+pub const ROM_RANDOM_FIELD: ::core::ops::Range<usize> = 4..12;
 /// Where the ROM ID sits on page 28.
-pub const ROM_ID_FIELD: core::ops::Range<usize> = 24..32;
+pub const ROM_ID_FIELD: ::core::ops::Range<usize> = 24..32;
 /// The manufacturer ID every hashed message ends with, which the host treats
 /// as a constant for this part (spec §4, notes).
 pub const MANID: [u8; 2] = [0x00, 0x80];
@@ -859,7 +859,7 @@ impl State {
 
     /// Take the non-volatile part from a drive, or say why it is not one and
     /// change nothing.
-    fn apply_image(&mut self, image: &[u8]) -> core::result::Result<(), String> {
+    fn apply_image(&mut self, image: &[u8]) -> ::core::result::Result<(), String> {
         if image.len() != DRIVE_BYTES {
             return Err(alloc::format!("holds {} byte(s)", image.len()));
         }
@@ -1086,7 +1086,7 @@ impl Shared {
 
     /// Run the collected frame and start the busy interval.
     fn start_command(&self, state: &mut State, now: u64) {
-        let frame_bytes = core::mem::take(&mut state.rx);
+        let frame_bytes = ::core::mem::take(&mut state.rx);
         let (tx, us) = self.execute(state, &frame_bytes);
         state.tx = tx;
         state.tx_pos = 0;
@@ -1251,7 +1251,7 @@ impl Shared {
     /// Whether an encrypted access to `page` under `selector` passes the page's
     /// protection (spec §5.3). The `ECH` gate — only under an ECDH-derived S —
     /// is inferred.
-    fn encrypted_gate(state: &State, selector: u8, page: u8) -> core::result::Result<(), u8> {
+    fn encrypted_gate(state: &State, selector: u8, page: u8) -> ::core::result::Result<(), u8> {
         if page == PAGE_GPIO || usize::from(page) >= PAGES {
             return Err(RESULT_BAD_PARAM);
         }

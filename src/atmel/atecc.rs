@@ -370,11 +370,11 @@
 //! ([`DEFAULT_WAKE_LOW_NS`], below the data sheet's [`WAKE_LOW_NS`] for the
 //! reason that constant records).
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt;
 
 use purecrypto::cipher::{Aes128, BlockCipher};
 use purecrypto::ec::ecdh::EcdhPrivateKey;
@@ -1944,7 +1944,7 @@ impl State {
 
     /// `TempKey` as the session key of an encrypted read or write under
     /// `key`: valid, left by a `GenDig`, and that `GenDig` over `key`.
-    fn session_for(&self, key: usize) -> core::result::Result<[u8; 32], u8> {
+    fn session_for(&self, key: usize) -> ::core::result::Result<[u8; 32], u8> {
         if self.temp_key_valid && self.temp_key_gendig && self.gendig_slot == Some(key as u8) {
             Ok(self.temp_key)
         } else {
@@ -2124,7 +2124,7 @@ impl State {
     /// else, and the data zone never locks first (DS20005927A §2.4); a
     /// counter stops at [`COUNTER_MAX`]; `RevNum` is the part's own and
     /// never written (§2.2.6), so a file carrying another is another part.
-    fn apply_image(&mut self, image: &[u8], part: Part) -> core::result::Result<(), String> {
+    fn apply_image(&mut self, image: &[u8], part: Part) -> ::core::result::Result<(), String> {
         if image.len() != IMAGE_BYTES {
             return Err(alloc::format!("holds {} byte(s)", image.len()));
         }
@@ -2168,7 +2168,7 @@ impl State {
 
 /// The two counters out of their [`COUNTER_BYTES`]-byte encoding, or what is
 /// wrong with it.
-fn decode_counters(bytes: &[u8]) -> core::result::Result<[u32; 2], String> {
+fn decode_counters(bytes: &[u8]) -> ::core::result::Result<[u32; 2], String> {
     if bytes.len() != COUNTER_BYTES {
         return Err(alloc::format!("holds {} counter byte(s)", bytes.len()));
     }
@@ -2196,7 +2196,7 @@ fn parse_hex(text: &str) -> Option<Vec<u8>> {
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).ok()?, 16).ok())
+        .map(|pair| u8::from_str_radix(::core::str::from_utf8(pair).ok()?, 16).ok())
         .collect()
 }
 
@@ -2207,7 +2207,7 @@ fn parse_serial(text: &str) -> Option<[u8; 9]> {
     }
     let mut out = [0u8; 9];
     for (byte, pair) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
-        let pair = core::str::from_utf8(pair).ok()?;
+        let pair = ::core::str::from_utf8(pair).ok()?;
         *byte = u8::from_str_radix(pair, 16).ok()?;
     }
     Some(out)
@@ -2480,7 +2480,7 @@ impl Shared {
 
     /// Take the collected packet and start executing it (§9.1).
     fn start_command(&self, state: &mut State, now: u64) {
-        let packet = core::mem::take(&mut state.rx);
+        let packet = ::core::mem::take(&mut state.rx);
         state.tx.clear();
         state.tx_pos = 0;
         // The old response is gone, so nothing is being driven on the single
@@ -2559,7 +2559,7 @@ impl Shared {
         state: &mut State,
         slot: usize,
         with_temp_key: bool,
-    ) -> core::result::Result<(), u8> {
+    ) -> ::core::result::Result<(), u8> {
         Shared::check_auth(state, slot)?;
         if with_temp_key {
             Shared::check_random(state, slot)?;
@@ -2569,7 +2569,7 @@ impl Shared {
 
     /// `KeyConfig.ReqAuth` of `slot`: `AuthValid`, with `AuthKeyID` the slot
     /// its `AuthKey` names.
-    fn check_auth(state: &State, slot: usize) -> core::result::Result<(), u8> {
+    fn check_auth(state: &State, slot: usize) -> ::core::result::Result<(), u8> {
         if !state.data_locked() {
             return Ok(());
         }
@@ -2584,7 +2584,7 @@ impl Shared {
     }
 
     /// `KeyConfig.ReqRandom` of `slot`: a `TempKey` the part made itself.
-    fn check_random(state: &State, slot: usize) -> core::result::Result<(), u8> {
+    fn check_random(state: &State, slot: usize) -> ::core::result::Result<(), u8> {
         if !state.data_locked() {
             return Ok(());
         }
@@ -2602,7 +2602,7 @@ impl Shared {
     /// then the command will return an error code, and no counter change
     /// will occur" — the limit being [`COUNTER_MAX`], or the 608's
     /// `CountMatch` value.
-    fn spend_limited_use(state: &mut State, slot: usize) -> core::result::Result<(), u8> {
+    fn spend_limited_use(state: &mut State, slot: usize) -> ::core::result::Result<(), u8> {
         if !state.data_locked() {
             return Ok(());
         }
@@ -2633,7 +2633,7 @@ impl Shared {
         param1: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         match opcode {
             OP_INFO => self.op_info(state, param1, param2),
             OP_DERIVEKEY => self.op_derivekey(state, param1, param2, data),
@@ -2674,7 +2674,7 @@ impl Shared {
         state: &mut State,
         mode: u8,
         param2: u16,
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         match mode {
             // Revision. The one mode every driver calls first, because it is
             // legal on a blank part and identifies the silicon.
@@ -2716,7 +2716,7 @@ impl Shared {
     /// must be zero. The state is changed before the answer is composed, so
     /// the answer is the pin *after* the command — the readback a driver
     /// compares against the level it asked for.
-    fn op_info_gpio(&self, state: &mut State, param2: u16) -> core::result::Result<Vec<u8>, u8> {
+    fn op_info_gpio(&self, state: &mut State, param2: u16) -> ::core::result::Result<Vec<u8>, u8> {
         if param2 & !0x0003 != 0 {
             return Err(STATUS_PARSE);
         }
@@ -2769,7 +2769,7 @@ impl Shared {
     }
 
     /// `Read` (§9.2): four or thirty-two bytes out of a zone.
-    fn op_read(&self, state: &State, mode: u8, param2: u16) -> core::result::Result<Vec<u8>, u8> {
+    fn op_read(&self, state: &State, mode: u8, param2: u16) -> ::core::result::Result<Vec<u8>, u8> {
         let zone = Zone::from_bits(mode).ok_or(STATUS_PARSE)?;
         let long = mode & 0x80 != 0;
         let len = if long { 32 } else { 4 };
@@ -2828,7 +2828,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         let zone = Zone::from_bits(mode).ok_or(STATUS_PARSE)?;
         let long = mode & 0x80 != 0;
         // Bit 6 says the data is encrypted — and so does its length: a
@@ -2969,7 +2969,7 @@ impl Shared {
         state: &mut State,
         mode: u8,
         param2: u16,
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         let zone = mode & 0x03;
         if zone == 0x03 || mode & 0x40 != 0 || (zone != 0x02 && mode & 0x3c != 0) {
             return Err(STATUS_PARSE);
@@ -3071,7 +3071,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         // Table 9-14: Mode "Bits 7-3: Must be zero ... Bits 1-0: Must be
         // zero"; the data is "0 or 32" bytes, the optional MAC.
         if mode & !0x04 != 0 || !(data.is_empty() || data.len() == 32) {
@@ -3165,7 +3165,7 @@ impl Shared {
         state: &mut State,
         mode: u8,
         param2: u16,
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if !state.config_locked() {
             return Err(STATUS_EXEC);
         }
@@ -3188,7 +3188,7 @@ impl Shared {
         state: &mut State,
         mode: u8,
         param2: u16,
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         let id = usize::from(param2 & 0x0f);
         if id > 1 {
             return Err(STATUS_PARSE);
@@ -3215,7 +3215,7 @@ impl Shared {
     }
 
     /// `Random` (§9.2): thirty-two bytes.
-    fn op_random(&self, state: &mut State, mode: u8) -> core::result::Result<Vec<u8>, u8> {
+    fn op_random(&self, state: &mut State, mode: u8) -> ::core::result::Result<Vec<u8>, u8> {
         if mode > 1 {
             return Err(STATUS_PARSE);
         }
@@ -3250,7 +3250,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         match mode & 0x03 {
             // Random, with and without a seed update. This model's stream is
             // its seed, so the two differ only in the flag they set.
@@ -3304,7 +3304,7 @@ impl Shared {
         state: &mut State,
         zone: u8,
         param2: u16,
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if !state.temp_key_valid {
             return Err(STATUS_EXEC);
         }
@@ -3436,7 +3436,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if mode & 0x88 != 0 {
             // Bits 3 and 7 are reserved and must be zero.
             return Err(STATUS_PARSE);
@@ -3491,7 +3491,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if data.len() != 77 {
             // 32 client challenge + 32 client response + 13 OtherData.
             return Err(STATUS_PARSE);
@@ -3555,7 +3555,7 @@ impl Shared {
         state: &mut State,
         mode: u8,
         param2: u16,
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if !self.part.has_hmac() {
             // The 608 dropped the command; `KDF` replaced it.
             return Err(STATUS_PARSE);
@@ -3585,7 +3585,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         match mode & 0x07 {
             // Start.
             0x00 => {
@@ -3681,7 +3681,7 @@ impl Shared {
         state: &mut State,
         mode: u8,
         param2: u16,
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if !state.config_locked() {
             // A key generated into a slot whose `KeyConfig` could still change
             // would be a key with no policy.
@@ -3712,7 +3712,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if mode & 0x40 != 0 {
             // The encrypted form needs a `GenDig` session key; the clear form
             // is the one this model implements, and §9.2 allows it only before
@@ -3742,7 +3742,7 @@ impl Shared {
         state: &mut State,
         mode: u8,
         param2: u16,
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         // Bit 7 is the external-message mode, which is the one a host uses to
         // sign something it hashed itself. The internal mode signs a message
         // the part assembles from its own state and is not modelled.
@@ -3781,7 +3781,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if !state.temp_key_valid {
             return Err(STATUS_EXEC);
         }
@@ -3834,7 +3834,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if data.len() != 64 {
             return Err(STATUS_PARSE);
         }
@@ -3869,7 +3869,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if !self.part.has_aes() {
             return Err(STATUS_PARSE);
         }
@@ -3932,7 +3932,7 @@ impl Shared {
         mode: u8,
         param2: u16,
         data: &[u8],
-    ) -> core::result::Result<Vec<u8>, u8> {
+    ) -> ::core::result::Result<Vec<u8>, u8> {
         if !self.part.has_aes() {
             // The 508A has no `KDF`.
             return Err(STATUS_PARSE);
@@ -4163,7 +4163,7 @@ impl Shared {
         state: &State,
         target: KdfTarget,
         len: usize,
-    ) -> core::result::Result<(), u8> {
+    ) -> ::core::result::Result<(), u8> {
         match target {
             KdfTarget::TempKey | KdfTarget::Output { .. } => Ok(()),
             // §5.3.4: "A 32 byte KDF result can be written to the upper
@@ -4213,7 +4213,7 @@ impl Shared {
     /// The source key material of a `KDF`: `TempKey` (both halves when the
     /// upper is valid), its upper half, a slot's bytes or the Alternate Key
     /// Buffer.
-    fn kdf_source(state: &State, source: u8, slot: usize) -> core::result::Result<Vec<u8>, u8> {
+    fn kdf_source(state: &State, source: u8, slot: usize) -> ::core::result::Result<Vec<u8>, u8> {
         match source {
             0b00 => {
                 if !state.temp_key_valid {
@@ -4301,7 +4301,7 @@ impl Shared {
 
     /// `SelfTest` (§9.2, 608): every test passes, because every engine here is
     /// software that either works or does not compile.
-    fn op_selftest(&self, _state: &State, mode: u8) -> core::result::Result<Vec<u8>, u8> {
+    fn op_selftest(&self, _state: &State, mode: u8) -> ::core::result::Result<Vec<u8>, u8> {
         if !self.part.has_aes() {
             return Err(STATUS_PARSE);
         }
@@ -4311,7 +4311,7 @@ impl Shared {
 
     /// `Pause` (§9.2, 508A): a part whose `Selector` does not match the
     /// argument goes idle, which is how several parts share one bus.
-    fn op_pause(&self, state: &mut State, selector: u8) -> core::result::Result<Vec<u8>, u8> {
+    fn op_pause(&self, state: &mut State, selector: u8) -> ::core::result::Result<Vec<u8>, u8> {
         if state.config[SELECTOR_OFFSET] != selector {
             state.power = Power::Idle;
         }
@@ -4416,7 +4416,7 @@ fn public_xy(key: &EcdsaPublicKey) -> [u8; 64] {
 /// 6:3 the slot and bits 11:8 the block. A word is four bytes, so the byte
 /// offset is `block * 32 + word * 4`. The configuration and OTP zones take a
 /// plain word address.
-fn decode_address(zone: Zone, param2: u16) -> core::result::Result<(u64, usize), u8> {
+fn decode_address(zone: Zone, param2: u16) -> ::core::result::Result<(u64, usize), u8> {
     let word = u64::from(param2 & 0x07);
     let slot = usize::from((param2 >> 3) & 0x0f);
     let block = u64::from((param2 >> 8) & 0x0f);
@@ -4449,7 +4449,7 @@ fn decode_address(zone: Zone, param2: u16) -> core::result::Result<(u64, usize),
 }
 
 /// `len` bytes of `zone` from `offset`, or a parse error if they are not there.
-fn read_slice(zone: &[u8], offset: u64, len: usize) -> core::result::Result<Vec<u8>, u8> {
+fn read_slice(zone: &[u8], offset: u64, len: usize) -> ::core::result::Result<Vec<u8>, u8> {
     let at = offset as usize;
     zone.get(at..at + len)
         .map(<[u8]>::to_vec)
@@ -4457,7 +4457,7 @@ fn read_slice(zone: &[u8], offset: u64, len: usize) -> core::result::Result<Vec<
 }
 
 /// Put `bytes` into `zone` at `offset`, or a parse error if they do not fit.
-fn write_slice(zone: &mut [u8], offset: u64, bytes: &[u8]) -> core::result::Result<(), u8> {
+fn write_slice(zone: &mut [u8], offset: u64, bytes: &[u8]) -> ::core::result::Result<(), u8> {
     let at = offset as usize;
     let slice = zone.get_mut(at..at + bytes.len()).ok_or(STATUS_PARSE)?;
     slice.copy_from_slice(bytes);
@@ -4469,7 +4469,7 @@ type Parsed<'a> = (u8, u8, u16, &'a [u8]);
 
 /// Check a command packet's framing and CRC (§9.1.1, §9.1.3), or give back the
 /// status byte the part answers a malformed one with.
-fn validate(packet: &[u8]) -> core::result::Result<Parsed<'_>, u8> {
+fn validate(packet: &[u8]) -> ::core::result::Result<Parsed<'_>, u8> {
     if packet.len() < 7 {
         return Err(STATUS_CRC);
     }
@@ -4729,8 +4729,8 @@ struct SdaWake {
     shared: Arc<Shared>,
 }
 
-impl core::fmt::Debug for SdaWake {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl ::core::fmt::Debug for SdaWake {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("SdaWake").finish_non_exhaustive()
     }
 }
@@ -4806,7 +4806,7 @@ impl Shared {
         // the device is busy executing a command, it ignores the SDA pin and
         // any flags that are sent by the system." Not sampling the pin means
         // the framing starts again afterwards, rather than resuming mid-byte.
-        let last = core::mem::replace(&mut state.swi_last_tok, start);
+        let last = ::core::mem::replace(&mut state.swi_last_tok, start);
         if state.power != Power::Awake || self.is_busy(state, now) {
             self.swi_reset(state);
             // A host polling with flags through the execution time (§8.3.2)
@@ -5012,7 +5012,7 @@ impl Shared {
         state.pin_tok_low_ns = 0;
         state.swi_turned = false;
         self.swi_token(state, token, low_ns, start, now);
-        if core::mem::take(&mut state.swi_turned) && state.swi_out {
+        if ::core::mem::take(&mut state.swi_turned) && state.swi_out {
             let gap = TOKEN_FRAME_PS.saturating_add(TURNAROUND_NS.saturating_mul(1000));
             let at = start.saturating_add(self.pin_ticks(gap));
             state.pin_out_at = at.max(now.saturating_add(1));
@@ -5162,8 +5162,8 @@ struct SwiPin {
     shared: Arc<Shared>,
 }
 
-impl core::fmt::Debug for SwiPin {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl ::core::fmt::Debug for SwiPin {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("SwiPin").finish_non_exhaustive()
     }
 }

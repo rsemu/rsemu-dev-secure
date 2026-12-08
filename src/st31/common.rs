@@ -37,10 +37,10 @@
 //!   the machine's own reset ([`Device::reset`](crate::core::Device::reset))
 //!   is the power-on reset that takes the "POR" values.
 
+use ::core::fmt;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt;
 
 use crate::core::device::SinkPin;
 use crate::core::error::{BusError, Error, Result};
@@ -136,7 +136,7 @@ impl Common {
         offset: u64,
         dst: Option<&mut [u8]>,
         attrs: MemAttrs,
-    ) -> core::result::Result<bool, BusError> {
+    ) -> ::core::result::Result<bool, BusError> {
         if len != 4 || offset & 3 != 0 || self.parked() {
             self.refuse(dst, attrs)?;
             return Ok(false);

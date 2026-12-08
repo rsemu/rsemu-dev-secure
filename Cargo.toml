@@ -1,0 +1,219 @@
+[package]
+name          = "rsemu-dev-secure"
+version       = "0.1.0"
+edition       = "2024"
+# The floor rsemu holds to (its Cargo.toml says why); CI builds on it.
+rust-version  = "1.91"
+authors       = ["Karpeles Lab Inc."]
+license       = "MIT"
+description   = "Secure elements and NFC controllers for the rsemu emulator"
+repository    = "https://github.com/rsemu/rsemu-dev-secure"
+homepage      = "https://github.com/rsemu/rsemu"
+readme        = "README.md"
+keywords      = ["emulator", "emulation", "no_std"]
+categories    = ["emulators", "no-std"]
+# What ships is what a dependent compiles: `src/` and the files it
+# `include_str!`s. Tests, docs, scripts and CI stay in the repository, and so
+# do the in-tree unit-test files, which only `cfg(test)` declares.
+exclude = [
+    "/.github",
+    "/docs",
+    "/scripts",
+    "/tests",
+    "/fuzz",
+    "/benches",
+    "/CLAUDE.md",
+    "/release-plz.toml",
+    "/CHANGELOG.md",
+    "/src/**/tests.rs",
+    "/src/**/tests/",
+    "/src/**/tests_*.rs",
+    "/src/**/*tests.rs",
+    "/src/**/conformance.rs",
+    "/machines/tests",
+]
+
+[dependencies]
+rsemu-core = { version = "0.1", default-features = false }
+rsemu-bus = { version = "0.1", default-features = false }
+rsemu-cpu-arm = { version = "0.1", default-features = false, optional = true }
+purecrypto = { version = "0.10", default-features = false, features = ["hash", "ec", "cipher"], optional = true }
+
+[features]
+# `std` is a default feature, as in rsemu: `--no-default-features` is the
+# `no_std` build. A dependent names exactly the components it wants; every
+# component feature has the same name as in rsemu, and a name that belongs to
+# another rsemu crate is forwarded to it (docs/split/design.md §3).
+default = ["std"]
+
+# The Atmel AT24C01D/02D I2C serial EEPROM (src/dev/atmel): 128 or 256 bytes on
+# two wires, and the smallest honest device that proves an I2C bus works. Byte
+# and page write with the in-page roll-over the datasheet warns about,
+# current-address / random / sequential read with whole-array roll-over, the
+# internally self-timed write cycle that makes acknowledge polling work, and the
+# WP pin sampled at the STOP condition. Written from Atmel-8871F, cited by
+# section. Needs `bus-i2c`.
+dev-at24c = ["rsemu-bus/bus-i2c"]
+
+# The Microchip ATECC508A / ATECC608A / ATECC608B CryptoAuthentication secure
+# element (src/dev/atmel/atecc.rs): the part that sits behind the "secure
+# element" footprint on a very large number of boards, and the first device
+# here whose whole purpose is cryptography. Over I2C: the word-address byte
+# (reset/sleep/idle/command), the wake token and the watchdog that puts the
+# part back to sleep on its own, CRC-16 on every packet in both directions, the
+# Config/OTP/Data zones with their per-slot SlotConfig/KeyConfig rules and the
+# two-stage zone lock, and the command set -- `Read`, `Write`, `Lock`,
+# `UpdateExtra`, `Info`, `Counter`, `Random`, `Nonce`, `GenDig`, `MAC`,
+# `CheckMac`, `HMAC`, `SHA`, `GenKey`, `PrivWrite`, `Sign`, `Verify`, `ECDH`,
+# `SelfTest` and the 608's `AES`. Written from the ATECC508A (DS20005927) and
+# ATECC608A/B (DS40001977, DS40002239) datasheets, cited by section. Over
+# **SWI** as well (`bus-swi`): the same packet layer behind a single-wire front
+# end, so the flag and token stream of DS40002249B chapter 8 reaches the very
+# same command engine and answers the very same bytes -- the wake pulse and its
+# 04 11 33 43 token, the four flags, the eight-token LSb-first bytes of a
+# group, the section 8.3.1 I/O timeout that puts the part to sleep after a
+# malformed token, and the same section 6.3 watchdog. `interface` decides the
+# `I2C_Enable` configuration byte firmware reads. Needs `bus-i2c` and `bus-swi`
+# and pulls `purecrypto` for SHA-256, HMAC, AES-128 and P-256; every "random"
+# byte and every generated key comes from the board's `seed`, so two runs deal
+# the same keys and hash the same. `dev-medium` because the part is EEPROM a
+# guest writes: `drive` names a host medium holding the zones and the
+# counters, read at construction and written back when a run ends.
+dev-atecc = ["rsemu-bus/bus-i2c", "rsemu-bus/bus-swi", "rsemu-core/dev-medium", "dep:purecrypto"]
+
+# The Analog Devices (Maxim) DS28C36B DeepCover secure authenticator
+# (src/dev/ds28c36.rs): "SE2" on the Coldcard Mk4, Mk5 and Q. Modelled as that
+# host drives it, from issue #28's interface spec comment -- the full datasheet
+# is NDA-only and was not used. Seven-bit address 0x1B, the opcode/length frame
+# and the count/result answer, busy-NACK polling on the read; the eleven
+# commands Coldcard sends (Write Buffer, Read/Write Memory, HMAC Page
+# Authentication, the HMAC one-time-pad Encrypted Read and authenticated
+# encrypted write, Read/Set Page Protection, Generate ECC Key Pair, Authenticate
+# ECDSA Public Key with the ECDH into secret S, and Compute S, whose construction
+# is emulator-defined and frozen by a snapshot tag); the 32-page map and the
+# one-way page protections. Read RNG, Decrement, Read Buffer, sign/verify, the
+# ECDSA write and GPIO are not in any usable source and answer a failure. A
+# `drive` keeps the provisioned part in a host file between runs, tagged with
+# the Compute S construction. Needs `bus-i2c` and `dev-medium`, and pulls
+# `purecrypto` for SHA-256, HMAC and P-256; every random byte, the ROM ID and
+# the generated key come from the board's `seed`.
+dev-ds28c36 = ["rsemu-bus/bus-i2c", "rsemu-core/dev-medium", "dep:purecrypto"]
+
+# The Infineon OPTIGA Trust M (SLS32AIA) secure element
+# (src/dev/infineon/optiga/): the part Trezor's Safe 3, 5 and 7 pair their MCU
+# with. The whole IFX I2C stack -- the register file at 0x80-0x89, the data
+# link layer with its frame numbers, CRC, ACK/NAK and retransmission, transport
+# chaining, and the presentation layer that carries the Shielded Connection
+# (a pre-shared-secret handshake, then AES-CCM-8 records) -- under the
+# application's command set: OpenApplication/CloseApplication (with
+# hibernate), Get/SetDataObject (data, metadata, counting), GetRandom,
+# CalcHash, CalcSign/VerifySign, GenKeyPair, CalcSSec, DeriveKey (TLS PRF,
+# HKDF) and, on a V3, EncryptSym/DecryptSym (AES, CMAC, HMAC, HMAC
+# authorization) and GenSymKey; the data and key store with its metadata,
+# access conditions (LcsO, Conf/Int, Auto, linked usage counters, ...) and
+# one-way life cycle. Written from Infineon's Solution Reference Manual and
+# IFX I2C protocol specification, with the MIT host library consulted where
+# they are silent. P-256 only. Pulls `purecrypto` for SHA-2, HMAC, AES and
+# P-256; every random byte, generated key and minted certificate comes from
+# the board's `seed`. Needs `bus-i2c`.
+dev-optiga = ["rsemu-bus/bus-i2c", "dep:purecrypto"]
+
+# An ST21NFC / ST54-family NFC controller on I2C (src/dev/st21nfc.rs,
+# `st.st21nfc`): NCI 2.0 control packets, the reset and initialisation
+# handshake, configuration and discovery set-up as storage, an active-low
+# `irq` while a packet waits and a `reset` input. Nothing is ever in the
+# field, so a host's NFC stack comes up and idles. `no_std + alloc`, no
+# dependencies beyond the I2C bus.
+dev-st21nfc = ["rsemu-bus/bus-i2c"]
+
+# The ST ST25DV04K/16K/64K **dynamic NFC tag** (src/dev/st25dv): an EEPROM with
+# two faces. An I2C host reaches it on two device addresses -- 0x53 for user
+# memory, the dynamic registers and the 256-byte fast transfer mode mailbox,
+# 0x57 for the system configuration area -- and an ISO/IEC 15693 reader reaches
+# the same array over a 13.56 MHz field. The I2C half is byte and sequential
+# write with every inhibition rule of DS10925 6.4, the per-page internal write
+# cycle that makes acknowledge polling work, sequential read with no roll-over
+# anywhere, and the present-password command that opens an I2C security
+# session. The RF half is a **host door** (`st25dv::rf`): a reader is host input
+# crossing into a deterministic machine, so it is registered in `core::hosts`
+# like a joypad and a recorded session replays to the same state hash. Also the
+# GPO pin with IT_TIME pulses, field detect, the energy-harvesting flags, the
+# mailbox watchdog, and the four password-protected memory areas. Written from
+# ST DS10925 Rev 9 plus ISO/IEC 15693-3, cited by table and section. With
+# `series = "kc"` it is the ST25DVxxKC (DS13519 Rev 8) instead: GPO1/GPO2,
+# FTM and I2C_CFG in the system area, a programmable device select code, and
+# the RFSwitchOff/RFSwitchOn commands. Needs `bus-i2c`.
+dev-st25dv = ["rsemu-bus/bus-i2c"]
+
+# An ST ST25R3916 NFC reader in its I2C mode (src/dev/st25r3916.rs,
+# `st.st25r3916`), as a host sees it with no tag in the field: register spaces
+# A and B, the test registers, direct commands, an empty FIFO, the IC identity,
+# the oscillator's `osc_ok`, the two supply measurements, and four clear-on-read
+# interrupt registers behind an active-high `irq` pin. Enough for a driver's
+# bring-up to find the part and idle on it; nothing of the RF side. `no_std +
+# alloc`, no dependencies beyond the I2C bus.
+dev-st25r3916 = ["rsemu-bus/bus-i2c"]
+
+# The STMicroelectronics ST31H320 secure microcontroller's blocks
+# (src/dev/st31/): `st31.core` (the SC000 core, `cpu.arm.v7m` with the vendor
+# boot-ROM and system-area entry points serviced in Rust, so no vendor image is
+# needed), the boot ROM and flash with its controller, the security controller
+# (resets, TRNG, address errors), three timers, the watchdog, CRC, AES, DES/3DES
+# (EDES), the NESCRYPT big-number coprocessor, the ISO 7816 IART on a uart link,
+# and the register files that only hold state. Written from hardware notes and
+# measurements on an ST31H320; docs/platforms/st31h320.md has the account. Needs
+# the ARMv6-M core and `bus-uart`, and pulls `purecrypto` for AES and DES.
+dev-st31 = ["rsemu-cpu-arm", "rsemu-cpu-arm/cpu-arm-v6m", "rsemu-bus/bus-uart", "dep:purecrypto", "rsemu-cpu-arm/cpu-arm-v7m"]
+
+# The Tropic Square TROPIC01 secure element (src/dev/tropic/tropic01.rs), on
+# SPI: the part the Trezor Safe 7 pairs with an OPTIGA Trust M. The L1
+# CHIP_STATUS byte and Get_Response polling, the L2 frames with their CRC-16,
+# Resend/Sleep/Startup requests and the certificate store Get_Info_Req serves,
+# the Noise_KK1_25519_AESGCM_SHA256 handshake against the four pairing-key
+# slots, AES-256-GCM L3 commands split across frames both ways, and the L3
+# command set -- Ping, pairing keys, R/I-Config, user data, Random_Value_Get,
+# P-256 and Ed25519 key slots with ECDSA/EdDSA signing, the monotonic counters
+# and MAC-and-Destroy -- each behind its CFG_UAP_* privilege. Written from the
+# TROPIC01 datasheet Rev. A.11, the User API v1.4.0 and the PIN-verification
+# application note, cited by section; libtropic (Clear BSD) was read for the
+# CRC byte order, the certificate-store header and the CHIP_ID layout. Needs
+# `bus-spi` and pulls `purecrypto` for X25519, Ed25519, P-256, AES-GCM,
+# SHA-256/512, HMAC and KMAC; every key and random byte comes from the board's
+# `seed`.
+dev-tropic01 = ["rsemu-bus/bus-spi", "dep:purecrypto"]
+
+# The ST31H320 board (machines/st31h320.machine): the secure MCU on its own,
+# its CLK at 7.5 MHz and IO0 on the uart link `iso7816` for a host or a test to
+# drive, and the chip as a `template` (machines/st31h320-chip.machine) for a
+# board that carries it beside another chip. Boots with no vendor image: the
+# ROM and system area have stand-ins. Adds what `dev-st31` adds.
+machine-st31h320 = ["dev-st31", "rsemu-bus/bus-uart", "rsemu-cpu-arm", "rsemu-cpu-arm/cpu-arm-v6m", "rsemu-cpu-arm/cpu-arm-v7m"]
+
+# Pulls in `std`. Without it the crate is `no_std + alloc`, which CI builds on
+# every commit — the emulation core must never depend on `std` (ROADMAP.md §0).
+std = ["rsemu-bus/std", "rsemu-core/std", "rsemu-cpu-arm?/std"]
+
+# The optional dependency on `rsemu-cpu-arm`, turned on by the features that need it.
+rsemu-cpu-arm = ["dep:rsemu-cpu-arm"]
+
+[lints.rust]
+# Scoped `#[allow(unsafe_code)]` only in the subsystems rsemu's CLAUDE.md lists.
+unsafe_code       = "deny"
+missing_docs      = "warn"
+unreachable_pub   = "warn"
+
+[lints.clippy]
+# Guest arithmetic wraps by definition, so the intent is spelled out at every
+# site rather than inherited from the build profile.
+arithmetic_side_effects = "allow"
+
+# See rsemu's Cargo.toml: full DWARF makes the test binaries enormous.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

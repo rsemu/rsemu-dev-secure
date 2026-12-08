@@ -40,9 +40,9 @@
 //! `addr-err`, `park` (`CLK_PARK` bit 4) and `rst`, as every block
 //! ([`common`]).
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use core::fmt;
 
 use crate::core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
 use crate::core::error::Result;

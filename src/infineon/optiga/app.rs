@@ -24,7 +24,7 @@ use crate::core::state::{Sink, Source};
 
 /// A failed command's Last Error Code (SRM Table 17).
 pub(super) type Code = u8;
-type R<T> = core::result::Result<T, Code>;
+type R<T> = ::core::result::Result<T, Code>;
 
 /// SRM Table 17, "Error Codes".
 pub mod err {
@@ -1113,8 +1113,8 @@ impl App {
                 stream.fill(&mut handle);
                 self.saved = Some(Saved {
                     handle,
-                    sessions: core::mem::take(&mut self.sessions),
-                    auto: core::mem::take(&mut self.auto),
+                    sessions: ::core::mem::take(&mut self.sessions),
+                    auto: ::core::mem::take(&mut self.auto),
                     security_status: self.byte_of(oid::SECURITY_STATUS_A, 0x20),
                 });
                 self.flush_context();
@@ -1965,7 +1965,7 @@ impl App {
         if !matches!(self.sessions[s], Sess::Random(_)) {
             return Err(err::AUTHORIZATION);
         }
-        let Sess::Random(challenge) = core::mem::take(&mut self.sessions[s]) else {
+        let Sess::Random(challenge) = ::core::mem::take(&mut self.sessions[s]) else {
             unreachable!("checked just above");
         };
         let input = &msg[2..];

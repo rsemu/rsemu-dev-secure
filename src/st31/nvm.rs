@@ -75,10 +75,10 @@
 //!
 //! A debug write to an array is a direct poke, as rsemu's `st.flash` does.
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt;
 
 use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
 use crate::core::error::{BusError, Error, Result};
@@ -201,7 +201,7 @@ impl Shared {
     /// What a store at `offset` of an array of `len` bytes does, given the
     /// controller's mode: `Some((base, len))` to erase, `None` to program,
     /// `Err` when it is no flash operation at all.
-    fn mode(&self, offset: u64) -> core::result::Result<Option<(u64, u64)>, ()> {
+    fn mode(&self, offset: u64) -> ::core::result::Result<Option<(u64, u64)>, ()> {
         let st = self.state.lock();
         if st.fctl & FCTL_ERASE != 0 {
             let unit = if st.faux & FAUX_SECTOR != 0 {

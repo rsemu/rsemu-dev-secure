@@ -118,13 +118,13 @@
 //!   do; a host that reads the version back from one of those two parts sees
 //!   `0x21` where the model gives `0x20`.
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::fmt;
 
 use crate::bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
 use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};

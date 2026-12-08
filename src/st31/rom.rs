@@ -35,10 +35,10 @@
 //! valid application, and the step counter reads its documented `0x7FF`
 //! because that is its reset value, not because a boot flow advanced it.
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt;
 
 use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind};
 use crate::core::error::{Error, Result};

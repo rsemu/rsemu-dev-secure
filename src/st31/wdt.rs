@@ -29,9 +29,9 @@
 //!
 //! Lazily advanced on the CPU clock domain; STABLE is one tick in two.
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use core::fmt;
 
 use crate::core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
 use crate::core::error::{BusError, Result};

@@ -82,11 +82,11 @@
 //! The block is lazily advanced on the CPU clock (`clock`), one tick per CPU
 //! cycle.
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt;
 
 use crate::core::device::{
     Device, DeviceClass, Export, ExportId, PropertySpec, RealizeCtx, ResetKind, SinkPin,
@@ -387,7 +387,7 @@ struct Regs {
     tick: AtomicU64,
     next_event: AtomicU64,
     /// Whether anything drives `rst-pin`; an undriven pin reads high.
-    rst_wired: core::sync::atomic::AtomicBool,
+    rst_wired: ::core::sync::atomic::AtomicBool,
     /// What the TRNG has handed out; observation only, in no snapshot.
     meter: Arc<EntropyMeter>,
 }
@@ -799,7 +799,7 @@ impl Sec {
             lazy: LazyLink::new(),
             tick: AtomicU64::new(0),
             next_event: AtomicU64::new(u64::MAX),
-            rst_wired: core::sync::atomic::AtomicBool::new(false),
+            rst_wired: ::core::sync::atomic::AtomicBool::new(false),
             meter: Arc::new(EntropyMeter::new()),
         });
         let region = Arc::new(Region::io(
@@ -901,7 +901,7 @@ impl Device for Sec {
         let rst = !self
             .regs
             .rst_wired
-            .load(core::sync::atomic::Ordering::Relaxed)
+            .load(::core::sync::atomic::Ordering::Relaxed)
             || self.regs.state.lock().rst_pin;
         *self.regs.state.lock() = State::power_on(seed, rst);
         Ok(())
@@ -1036,7 +1036,7 @@ impl Device for Sec {
             "rst-pin" => {
                 self.regs
                     .rst_wired
-                    .store(!sources.is_empty(), core::sync::atomic::Ordering::Relaxed);
+                    .store(!sources.is_empty(), ::core::sync::atomic::Ordering::Relaxed);
                 Some(self.input(sources, |r, high| r.rst_pin(high)))
             }
             _ => None,

@@ -6,6 +6,84 @@
 //! compiled for every member, so its `register` lives here, always compiled,
 //! with one `#[cfg]` arm per component.
 
+#![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+extern crate alloc;
+
+// Path-preserving imports (rsemu docs/split/design.md §1.1). The code here
+// moved out of the rsemu monolith and still names `crate::core::…`,
+// `crate::dev::…` and so on; these resolve those paths to the crates that
+// hold them now. Transitional: the paths can be rewritten to the direct form
+// at leisure.
+#[allow(unused_imports)]
+use rsemu_bus as bus;
+#[allow(unused_imports)]
+use rsemu_core as core;
+#[allow(unused_imports)]
+use rsemu_core::host;
+#[allow(unused_imports)]
+use rsemu_core::machine;
+#[allow(unused_imports)]
+pub(crate) mod cpu {
+    #[cfg(feature = "rsemu-cpu-arm")]
+    pub(crate) use rsemu_cpu_arm as arm;
+}
+#[allow(unused_imports)]
+pub(crate) mod dev {
+    pub(crate) use crate as secure;
+    #[cfg(any(feature = "dev-at24c", feature = "dev-atecc"))]
+    pub(crate) use crate::atmel;
+    #[cfg(feature = "dev-ds28c36")]
+    pub(crate) use crate::ds28c36;
+    #[cfg(feature = "dev-optiga")]
+    pub(crate) use crate::infineon;
+    #[cfg(feature = "dev-st21nfc")]
+    pub(crate) use crate::st21nfc;
+    #[cfg(feature = "dev-st25dv")]
+    pub(crate) use crate::st25dv;
+    #[cfg(feature = "dev-st25r3916")]
+    pub(crate) use crate::st25r3916;
+    #[cfg(feature = "dev-st31")]
+    pub(crate) use crate::st31;
+    #[cfg(feature = "dev-tropic01")]
+    pub(crate) use crate::tropic;
+    pub(crate) use rsemu_core::dev::*;
+    pub(crate) use rsemu_core::dt::fdt;
+}
+
+#[cfg(any(feature = "dev-at24c", feature = "dev-atecc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "dev-at24c", feature = "dev-atecc"))))]
+pub mod atmel;
+
+#[cfg(feature = "dev-optiga")]
+#[cfg_attr(docsrs, doc(cfg(feature = "dev-optiga")))]
+pub mod infineon;
+
+#[cfg(feature = "dev-tropic01")]
+#[cfg_attr(docsrs, doc(cfg(feature = "dev-tropic01")))]
+pub mod tropic;
+
+#[cfg(feature = "dev-ds28c36")]
+#[cfg_attr(docsrs, doc(cfg(feature = "dev-ds28c36")))]
+pub mod ds28c36;
+
+#[cfg(feature = "dev-st31")]
+#[cfg_attr(docsrs, doc(cfg(feature = "dev-st31")))]
+pub mod st31;
+
+#[cfg(feature = "dev-st25dv")]
+#[cfg_attr(docsrs, doc(cfg(feature = "dev-st25dv")))]
+pub mod st25dv;
+
+#[cfg(feature = "dev-st25r3916")]
+#[cfg_attr(docsrs, doc(cfg(feature = "dev-st25r3916")))]
+pub mod st25r3916;
+
+#[cfg(feature = "dev-st21nfc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "dev-st21nfc")))]
+pub mod st21nfc;
+
 pub mod machines;
 
 /// Register the `dev-secure` components this build has with a

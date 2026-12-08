@@ -287,7 +287,7 @@ impl Link {
                 self.rx_apdu.extend_from_slice(data);
                 self.rx_chaining = false;
                 Some(Inbound {
-                    payload: core::mem::take(&mut self.rx_apdu),
+                    payload: ::core::mem::take(&mut self.rx_apdu),
                     presence: self.rx_presence,
                 })
             }

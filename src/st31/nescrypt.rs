@@ -59,12 +59,12 @@
 //! trial division*, 1985, for REDC; schoolbook multiplication and binary long
 //! division), written here.
 
+use ::core::cmp::Ordering as Cmp;
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cmp::Ordering as Cmp;
-use core::fmt;
 
 use crate::core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
 use crate::core::error::{BusError, Result};
@@ -806,7 +806,7 @@ impl Nescrypt {
             .trace
             .lock()
             .as_mut()
-            .map(core::mem::take)
+            .map(::core::mem::take)
             .unwrap_or_default()
     }
 }

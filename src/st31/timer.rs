@@ -41,9 +41,9 @@
 //! integer arithmetic (a device cannot learn its domain's frequency, so the
 //! two rates are properties).
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use core::fmt;
 
 use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
 use crate::core::error::{BusError, Result};

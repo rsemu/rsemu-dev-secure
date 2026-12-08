@@ -28,12 +28,12 @@ const ROMID: [u8; 8] = [0x4c, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77];
 
 /// The spec's made-up secret A: `00 01 … 1f` (§9).
 fn secret_a() -> [u8; 32] {
-    core::array::from_fn(|i| i as u8)
+    ::core::array::from_fn(|i| i as u8)
 }
 
 /// `start, start+1, …` for `N` bytes.
 fn ramp<const N: usize>(start: u8) -> [u8; N] {
-    core::array::from_fn(|i| start.wrapping_add(i as u8))
+    ::core::array::from_fn(|i| start.wrapping_add(i as u8))
 }
 
 fn hex(s: &str) -> Vec<u8> {
@@ -186,7 +186,7 @@ fn verified_read(dev: &Ds28c36, bus: &I2cBus, page: u8, key_sel: u8, key: &[u8; 
     chal.copy_from_slice(&frame[2..10]);
     let romid = dev.rom_id();
     let pad = otp(key, &chal, &romid, page);
-    let plain: [u8; 32] = core::array::from_fn(|i| frame[10 + i] ^ pad[i]);
+    let plain: [u8; 32] = ::core::array::from_fn(|i| frame[10 + i] ^ pad[i]);
     let challenge = ramp::<32>(0x30);
     let mac = page_auth(dev, bus, (key_sel << 5) | page, &challenge);
     assert_eq!(
@@ -330,7 +330,7 @@ fn v6_keys() -> (EcdsaPrivateKey, EcdsaPrivateKey, EcdsaPrivateKey) {
 
 fn xy(key: &EcdsaPrivateKey) -> [u8; 64] {
     let sec1 = key.public_key().to_sec1();
-    core::array::from_fn(|i| sec1[1 + i])
+    ::core::array::from_fn(|i| sec1[1 + i])
 }
 
 /// A part set up as after Coldcard's SE1 setup: private key A = 11×32, public

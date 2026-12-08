@@ -2816,7 +2816,7 @@ fn gpio_part(byte16: u8) -> (Atecc, Arc<I2cBus>, WireSource, WireSource, Arc<Pro
 
 /// `Info` mode 3 with `param2`, answering byte 0 — or the status, if the
 /// part refused.
-fn gpio_info(dev: &Atecc, bus: &I2cBus, param2: u16) -> core::result::Result<u8, u8> {
+fn gpio_info(dev: &Atecc, bus: &I2cBus, param2: u16) -> ::core::result::Result<u8, u8> {
     let out = call(dev, bus, &command(OP_INFO, 0x03, param2, &[]));
     match out.len() {
         4 => {
@@ -4594,8 +4594,8 @@ fn prf_aead_puts_the_first_half_in_the_target_and_the_second_out_in_the_clear() 
 #[test]
 fn aes_mode_is_one_ecb_block_padded_to_thirty_two_and_needs_its_chip_option() {
     // FIPS-197 Appendix C.1.
-    let key: [u8; 16] = core::array::from_fn(|i| i as u8);
-    let plain: [u8; 16] = core::array::from_fn(|i| (i as u8) * 0x11);
+    let key: [u8; 16] = ::core::array::from_fn(|i| i as u8);
+    let plain: [u8; 16] = ::core::array::from_fn(|i| (i as u8) * 0x11);
     let cipher = [
         0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5,
         0x5a,
@@ -4776,7 +4776,7 @@ fn a_part_holding_kdf_registers_round_trips_to_an_identical_chunk() {
 /// machine file carries them, both zones and slots 0–2 locked, `Counter[0]`
 /// where its factory leaves it.
 fn bitbox02_part() -> (Atecc, Arc<I2cBus>) {
-    let machine = include_str!("../../../../machines/bitbox02.machine");
+    let machine = include_str!("../../../machines/bitbox02.machine");
     let prop = |name: &str| -> String {
         let line = machine
             .lines()
@@ -4802,7 +4802,7 @@ fn bitbox02_part() -> (Atecc, Arc<I2cBus>) {
 
 /// The unit's keys, as `machines/bitbox02.machine` provisions them.
 fn bitbox02_key(base: u8) -> [u8; 32] {
-    core::array::from_fn(|i| base + i as u8)
+    ::core::array::from_fn(|i| base + i as u8)
 }
 
 /// What a random `Nonce` with a zero `NumIn` leaves in `TempKey`, as the

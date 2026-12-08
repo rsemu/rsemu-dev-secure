@@ -18,12 +18,12 @@ pub static ST31H320: CatalogEntry = CatalogEntry {
     summary: "ST31H320: SC000 secure MCU at 27.5 MHz, 320 KiB flash, 10 KiB RAM, ISO 7816 IO0, \
               AES, DES, NESCRYPT",
     media: &["st31-flash", "st31-rom", "st31-sys"],
-    source: include_str!("../../../machines/st31h320.machine"),
+    source: include_str!("../machines/st31h320.machine"),
 };
 
 /// The `st31h320-chip` chip template, for a board to `include`.
 #[cfg(feature = "machine-st31h320")]
-static ST31H320_CHIP: &str = include_str!("../../../machines/st31h320-chip.machine");
+static ST31H320_CHIP: &str = include_str!("../machines/st31h320-chip.machine");
 
 /// Add this family's boards, chip templates and built-in images to `c`, and
 /// register the families the boards' descriptions name.

@@ -23,7 +23,7 @@ use crate::core::error::Result;
 ///
 /// # Errors
 ///
-/// [`crate::Error::Config`] if something already claimed one of the names.
+/// [`crate::core::Error::Config`] if something already claimed one of the names.
 pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
     #[cfg(feature = "dev-at24c")]
     at24c::register(registry)?;
@@ -37,7 +37,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 ///
 /// # Errors
 ///
-/// [`crate::Error::Config`] if a class is already bound.
+/// [`crate::core::Error::Config`] if a class is already bound.
 pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
     #[cfg(feature = "dev-at24c")]
     at24c::bind(bindings)?;

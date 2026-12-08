@@ -41,9 +41,9 @@
 //! §5.2; the S-box is computed from its definition (the multiplicative
 //! inverse in GF(2⁸) followed by the affine map) rather than copied.
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use core::fmt;
 
 use crate::core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
 use crate::core::error::{BusError, Result};

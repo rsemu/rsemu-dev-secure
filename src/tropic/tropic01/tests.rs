@@ -151,7 +151,7 @@ fn handshake(
     sh_priv: [u8; 32],
     pkey: u8,
     st_pub: [u8; 32],
-) -> core::result::Result<Host, HandshakeError> {
+) -> ::core::result::Result<Host, HandshakeError> {
     let eh = X25519PrivateKey::from_bytes([0x5a ^ pkey; 32]);
     let ehpub = eh.public_key();
     let mut req = ehpub.to_vec();
@@ -197,7 +197,12 @@ enum L3Error {
 impl Host {
     /// Encrypt, split, send, collect and decrypt one L3 command (DS Figure 13
     /// and §7.3.7). Returns `RESULT || RES_DATA`.
-    fn l3(&mut self, bus: &SpiBus, cmd: u8, data: &[u8]) -> core::result::Result<Vec<u8>, L3Error> {
+    fn l3(
+        &mut self,
+        bus: &SpiBus,
+        cmd: u8,
+        data: &[u8],
+    ) -> ::core::result::Result<Vec<u8>, L3Error> {
         let mut body = vec![cmd];
         body.extend_from_slice(data);
         let iv = l3_iv(self.n);
@@ -909,7 +914,7 @@ struct PinStore {
 const ATTEMPTS: usize = 3;
 
 fn xor(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
-    core::array::from_fn(|i| a[i] ^ b[i])
+    ::core::array::from_fn(|i| a[i] ^ b[i])
 }
 
 /// AN002 §3.4, New PIN Setup, with XOR as ENC (which §3.3's note allows for

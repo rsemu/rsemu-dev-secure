@@ -193,11 +193,11 @@
 //! All of it, `alloc` included. The reader door is `no_std` too: what needs an
 //! operating system is the thing *holding* a reader, not the tag.
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::fmt;
 
 use crate::bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
 use crate::bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
@@ -1760,7 +1760,7 @@ impl Shared {
         }
         let mut pages: u64 = 0;
         let mut last_page: Option<u64> = None;
-        let staged = core::mem::take(&mut state.staged);
+        let staged = ::core::mem::take(&mut state.staged);
         for Staged { at, byte } in staged {
             let page = u64::from(at) / EEPROM_PAGE;
             if last_page != Some(page) {

@@ -83,10 +83,10 @@
 //! A transmission (buffered or single-byte) stops the CWT counter, and a
 //! received start bit reloads it.
 
+use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
-use core::fmt;
 
 use crate::bus::uart::{LinkEnd, Side};
 use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
@@ -457,7 +457,7 @@ impl Regs {
                 st.irq_latch = true;
             }
             st.seen = now;
-            (st.irq_latch, core::mem::take(&mut st.wake))
+            (st.irq_latch, ::core::mem::take(&mut st.wake))
         };
         let (level, wake) = level;
         if wake {
