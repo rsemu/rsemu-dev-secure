@@ -1,5 +1,10 @@
 # rsemu-dev-secure
 
+[![CI](https://github.com/rsemu/rsemu-dev-secure/actions/workflows/ci.yml/badge.svg)](https://github.com/rsemu/rsemu-dev-secure/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/rsemu-dev-secure.svg)](https://crates.io/crates/rsemu-dev-secure)
+[![docs.rs](https://img.shields.io/docsrs/rsemu-dev-secure)](https://docs.rs/rsemu-dev-secure)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Secure elements and NFC controllers for the rsemu emulator.
 
 Part of [rsemu](https://github.com/rsemu/rsemu), a multiplatform emulator in
