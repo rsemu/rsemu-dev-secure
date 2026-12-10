@@ -34,9 +34,9 @@ exclude = [
 ]
 
 [dependencies]
-rsemu-core = { version = "0.1", default-features = false }
-rsemu-bus = { version = "0.1", default-features = false }
-rsemu-cpu-arm = { version = "0.1", default-features = false, optional = true }
+rsemu-core = { version = "0.2", default-features = false }
+rsemu-bus = { version = "0.2", default-features = false }
+rsemu-cpu-arm = { version = "0.2", default-features = false, optional = true }
 purecrypto = { version = "0.10", default-features = false, features = ["hash", "ec", "cipher"], optional = true }
 
 [features]
