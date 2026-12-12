@@ -2,7 +2,7 @@
 """Check a NESCRYPT trace against plain big-integer arithmetic.
 
 The ST31H320's public-key coprocessor (`st31.nescrypt`,
-src/dev/st31/nescrypt.rs) can record every operation it runs:
+src/st31/nescrypt.rs) can record every operation it runs:
 `Nescrypt::set_trace(true)`, run the firmware, then write each
 `Nescrypt::take_trace()` entry's `Display` form as one line of a file. This
 script recomputes every operation from the "before" RAM, independently of
