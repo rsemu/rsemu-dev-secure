@@ -35,7 +35,7 @@ exclude = [
 
 [dependencies]
 rsemu-core = { version = "0.2.3", default-features = false }
-rsemu-bus = { version = "0.2", default-features = false }
+rsemu-bus = { version = "0.2", default-features = false, optional = true }
 rsemu-cpu-arm = { version = "0.4", default-features = false, optional = true }
 purecrypto = { version = "0.10", default-features = false, features = ["hash", "ec", "cipher"], optional = true }
 
@@ -53,7 +53,7 @@ default = ["std"]
 # internally self-timed write cycle that makes acknowledge polling work, and the
 # WP pin sampled at the STOP condition. Written from Atmel-8871F, cited by
 # section. Needs `bus-i2c`.
-dev-at24c = ["rsemu-bus/bus-i2c"]
+dev-at24c = ["dep:rsemu-bus", "rsemu-bus/bus-i2c"]
 
 # The Microchip ATECC508A / ATECC608A / ATECC608B CryptoAuthentication secure
 # element (src/dev/atmel/atecc.rs): the part that sits behind the "secure
@@ -79,7 +79,7 @@ dev-at24c = ["rsemu-bus/bus-i2c"]
 # the same keys and hash the same. `dev-medium` because the part is EEPROM a
 # guest writes: `drive` names a host medium holding the zones and the
 # counters, read at construction and written back when a run ends.
-dev-atecc = ["rsemu-bus/bus-i2c", "rsemu-bus/bus-swi", "rsemu-core/dev-medium", "dep:purecrypto"]
+dev-atecc = ["dep:rsemu-bus", "rsemu-bus/bus-i2c", "rsemu-bus/bus-swi", "rsemu-core/dev-medium", "dep:purecrypto"]
 
 # The Analog Devices (Maxim) DS28C36B DeepCover secure authenticator
 # (src/dev/ds28c36.rs): "SE2" on the Coldcard Mk4, Mk5 and Q. Modelled as that
@@ -97,7 +97,7 @@ dev-atecc = ["rsemu-bus/bus-i2c", "rsemu-bus/bus-swi", "rsemu-core/dev-medium", 
 # the Compute S construction. Needs `bus-i2c` and `dev-medium`, and pulls
 # `purecrypto` for SHA-256, HMAC and P-256; every random byte, the ROM ID and
 # the generated key come from the board's `seed`.
-dev-ds28c36 = ["rsemu-bus/bus-i2c", "rsemu-core/dev-medium", "dep:purecrypto"]
+dev-ds28c36 = ["dep:rsemu-bus", "rsemu-bus/bus-i2c", "rsemu-core/dev-medium", "dep:purecrypto"]
 
 # The Infineon OPTIGA Trust M (SLS32AIA) secure element
 # (src/dev/infineon/optiga/): the part Trezor's Safe 3, 5 and 7 pair their MCU
@@ -116,7 +116,7 @@ dev-ds28c36 = ["rsemu-bus/bus-i2c", "rsemu-core/dev-medium", "dep:purecrypto"]
 # they are silent. P-256 only. Pulls `purecrypto` for SHA-2, HMAC, AES and
 # P-256; every random byte, generated key and minted certificate comes from
 # the board's `seed`. Needs `bus-i2c`.
-dev-optiga = ["rsemu-bus/bus-i2c", "dep:purecrypto"]
+dev-optiga = ["dep:rsemu-bus", "rsemu-bus/bus-i2c", "dep:purecrypto"]
 
 # An ST21NFC / ST54-family NFC controller on I2C (src/dev/st21nfc.rs,
 # `st.st21nfc`): NCI 2.0 control packets, the reset and initialisation
@@ -124,7 +124,7 @@ dev-optiga = ["rsemu-bus/bus-i2c", "dep:purecrypto"]
 # `irq` while a packet waits and a `reset` input. Nothing is ever in the
 # field, so a host's NFC stack comes up and idles. `no_std + alloc`, no
 # dependencies beyond the I2C bus.
-dev-st21nfc = ["rsemu-bus/bus-i2c"]
+dev-st21nfc = ["dep:rsemu-bus", "rsemu-bus/bus-i2c"]
 
 # The ST ST25DV04K/16K/64K **dynamic NFC tag** (src/dev/st25dv): an EEPROM with
 # two faces. An I2C host reaches it on two device addresses -- 0x53 for user
@@ -143,7 +143,7 @@ dev-st21nfc = ["rsemu-bus/bus-i2c"]
 # `series = "kc"` it is the ST25DVxxKC (DS13519 Rev 8) instead: GPO1/GPO2,
 # FTM and I2C_CFG in the system area, a programmable device select code, and
 # the RFSwitchOff/RFSwitchOn commands. Needs `bus-i2c`.
-dev-st25dv = ["rsemu-bus/bus-i2c"]
+dev-st25dv = ["dep:rsemu-bus", "rsemu-bus/bus-i2c"]
 
 # An ST ST25R3916 NFC reader in its I2C mode (src/dev/st25r3916.rs,
 # `st.st25r3916`), as a host sees it with no tag in the field: register spaces
@@ -152,7 +152,7 @@ dev-st25dv = ["rsemu-bus/bus-i2c"]
 # interrupt registers behind an active-high `irq` pin. Enough for a driver's
 # bring-up to find the part and idle on it; nothing of the RF side. `no_std +
 # alloc`, no dependencies beyond the I2C bus.
-dev-st25r3916 = ["rsemu-bus/bus-i2c"]
+dev-st25r3916 = ["dep:rsemu-bus", "rsemu-bus/bus-i2c"]
 
 # The STMicroelectronics ST31H320 secure microcontroller's blocks
 # (src/dev/st31/): `st31.core` (the SC000 core, `cpu.arm.v7m` with the vendor
@@ -163,7 +163,7 @@ dev-st25r3916 = ["rsemu-bus/bus-i2c"]
 # and the register files that only hold state. Written from hardware notes and
 # measurements on an ST31H320; docs/platforms/st31h320.md has the account. Needs
 # the ARMv6-M core and `bus-uart`, and pulls `purecrypto` for AES and DES.
-dev-st31 = ["rsemu-cpu-arm", "rsemu-cpu-arm/cpu-arm-v6m", "rsemu-bus/bus-uart", "dep:purecrypto", "rsemu-cpu-arm/cpu-arm-v7m"]
+dev-st31 = ["rsemu-cpu-arm", "rsemu-cpu-arm/cpu-arm-v6m", "dep:rsemu-bus", "rsemu-bus/bus-uart", "dep:purecrypto", "rsemu-cpu-arm/cpu-arm-v7m"]
 
 # The Tropic Square TROPIC01 secure element (src/dev/tropic/tropic01.rs), on
 # SPI: the part the Trezor Safe 7 pairs with an OPTIGA Trust M. The L1
@@ -180,7 +180,7 @@ dev-st31 = ["rsemu-cpu-arm", "rsemu-cpu-arm/cpu-arm-v6m", "rsemu-bus/bus-uart", 
 # `bus-spi` and pulls `purecrypto` for X25519, Ed25519, P-256, AES-GCM,
 # SHA-256/512, HMAC and KMAC; every key and random byte comes from the board's
 # `seed`.
-dev-tropic01 = ["rsemu-bus/bus-spi", "dep:purecrypto"]
+dev-tropic01 = ["dep:rsemu-bus", "rsemu-bus/bus-spi", "dep:purecrypto"]
 
 # The ST31H320 board (machines/st31h320.machine): the secure MCU on its own,
 # its CLK at 7.5 MHz and IO0 on the uart link `iso7816` for a host or a test to
@@ -191,7 +191,7 @@ machine-st31h320 = ["dev-st31", "rsemu-bus/bus-uart", "rsemu-cpu-arm", "rsemu-cp
 
 # Pulls in `std`. Without it the crate is `no_std + alloc`, which CI builds on
 # every commit — the emulation core must never depend on `std` (ROADMAP.md §0).
-std = ["rsemu-bus/std", "rsemu-core/std", "rsemu-cpu-arm?/std"]
+std = ["rsemu-bus?/std", "rsemu-core/std", "rsemu-cpu-arm?/std"]
 
 # The optional dependency on `rsemu-cpu-arm`, turned on by the features that need it.
 rsemu-cpu-arm = ["dep:rsemu-cpu-arm"]
