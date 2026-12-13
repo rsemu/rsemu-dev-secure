@@ -88,21 +88,21 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::core::device::{
+use rsemu_core::device::{
     Device, DeviceClass, Export, ExportId, PropertySpec, RealizeCtx, ResetKind, SinkPin,
 };
-use crate::core::entropy::EntropyMeter;
-use crate::core::error::{BusError, Result};
-use crate::core::props::{Props, ValueKind};
-use crate::core::rand::{Stream, derive_seed};
-use crate::core::sched::{LazyHandle, LazyLink};
-use crate::core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{AtomicU64, LockRank, Mutex, Ordering};
-use crate::core::value::{Endian, Width};
-use crate::core::wire::{FanIn, Level, Resolve, WireId, WireSink, WireSource};
-use crate::machine::Instance;
-use crate::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::entropy::EntropyMeter;
+use rsemu_core::error::{BusError, Result};
+use rsemu_core::machine::Instance;
+use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::rand::{Stream, derive_seed};
+use rsemu_core::sched::{LazyHandle, LazyLink};
+use rsemu_core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{AtomicU64, LockRank, Mutex, Ordering};
+use rsemu_core::value::{Endian, Width};
+use rsemu_core::wire::{FanIn, Level, Resolve, WireId, WireSink, WireSource};
 
 use super::common;
 
@@ -366,7 +366,7 @@ impl State {
         let step = self.tick / 16;
         let mut v = 0u32;
         for i in 0..8u64 {
-            let bit = crate::core::rand::derive_seed(seed ^ (step - step.min(i)), "trng-src") & 1;
+            let bit = rsemu_core::rand::derive_seed(seed ^ (step - step.min(i)), "trng-src") & 1;
             v |= (bit as u32) << i;
         }
         v
@@ -1086,7 +1086,7 @@ pub static CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// If something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&CLASS)
 }
 
@@ -1095,7 +1095,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// If the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Sec::new(props)?)))
 }
 
@@ -1153,7 +1153,7 @@ mod tests {
         let s = Sec::build(1);
         poke(&s, 0x14, 0x3);
         let _ = peek(&s, 0x04);
-        crate::dev::st31::common::assert_round_trip(&s, &Sec::build(1));
+        crate::st31::common::assert_round_trip(&s, &Sec::build(1));
     }
 
     #[test]
@@ -1245,6 +1245,6 @@ mod tests {
     #[test]
     fn an_unknown_error_message_names_the_class() {
         let e = common::Common::unknown_port("x", CLASS_NAME);
-        assert!(matches!(e, crate::core::error::Error::Config { .. }));
+        assert!(matches!(e, rsemu_core::error::Error::Config { .. }));
     }
 }

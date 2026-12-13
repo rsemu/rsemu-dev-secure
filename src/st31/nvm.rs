@@ -80,19 +80,19 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
-use crate::core::error::{BusError, Error, Result};
-use crate::core::props::{Props, ValueKind};
-use crate::core::space::{
+use rsemu_core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::error::{BusError, Error, Result};
+use rsemu_core::machine::Instance;
+use rsemu_core::machine::validate::{ClassSchema, PropSchema};
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::space::{
     AccessConstraints, Mapping, MemAttrs, MemOps, MemResult, Perms, RamStore, Region, RegionRef,
     RomStore, RomWrite,
 };
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{LockRank, Mutex};
-use crate::core::value::{Endian, Width};
-use crate::core::wire::{WireId, WireSource};
-use crate::machine::Instance;
-use crate::machine::validate::{ClassSchema, PropSchema};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::value::{Endian, Width};
+use rsemu_core::wire::{WireId, WireSource};
 
 use super::common::{self, Common};
 
@@ -153,7 +153,7 @@ struct Shared {
     flash: Arc<RamStore>,
     otp: Mutex<Vec<u8>>,
     /// The NVM-protect event output.
-    nvm_err: Mutex<Option<crate::core::wire::WireSource>>,
+    nvm_err: Mutex<Option<rsemu_core::wire::WireSource>>,
 }
 
 impl Shared {
@@ -162,7 +162,7 @@ impl Shared {
     fn protect_error(&self) {
         let src = self.nvm_err.lock().clone();
         if let Some(src) = src {
-            src.pulse(crate::core::wire::Level::High);
+            src.pulse(rsemu_core::wire::Level::High);
         }
     }
 }
@@ -730,7 +730,7 @@ pub static CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// If something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&CLASS)
 }
 
@@ -739,7 +739,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// If the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Nvm::new(props)?)))
 }
 
@@ -759,7 +759,7 @@ pub fn schema() -> ClassSchema {
             .region("sys")
             .region("protected")
             .region("otp")
-            .port("nvm-err", crate::machine::validate::PortDir::Out),
+            .port("nvm-err", rsemu_core::machine::validate::PortDir::Out),
         false,
     )
 }
@@ -793,7 +793,7 @@ mod tests {
         store(&n, 0x140, &0x1234_5678u32.to_le_bytes());
         reg(&n, 0x00, 0);
         reg(&n, 0x08, 0x23);
-        crate::dev::st31::common::assert_round_trip(&n, &nvm());
+        crate::st31::common::assert_round_trip(&n, &nvm());
     }
 
     #[test]

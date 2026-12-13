@@ -45,17 +45,17 @@ use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 
-use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
-use crate::core::error::{BusError, Result};
-use crate::core::props::{Props, ValueKind};
-use crate::core::sched::LazyHandle;
-use crate::core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{LockRank, Mutex};
-use crate::core::value::{Endian, Width};
-use crate::core::wire::{Level, WireId, WireSource};
-use crate::machine::Instance;
-use crate::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::error::{BusError, Result};
+use rsemu_core::machine::Instance;
+use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::sched::LazyHandle;
+use rsemu_core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::value::{Endian, Width};
+use rsemu_core::wire::{Level, WireId, WireSource};
 
 use super::common::{self, Common, Lazy};
 
@@ -405,7 +405,7 @@ impl Timer {
         r.touch("clock");
         r.finish()?;
         if cpu_hz == 0 || ext_hz == 0 {
-            return Err(crate::core::error::Error::Property(
+            return Err(rsemu_core::error::Error::Property(
                 alloc::string::String::from("`cpu-hz` and `ext-hz` must be non-zero"),
             ));
         }
@@ -559,7 +559,7 @@ impl Device for Timer {
             let weak = Arc::downgrade(&self.regs);
             return Some(self.regs.common.input(
                 sources,
-                crate::core::wire::Resolve::Or,
+                rsemu_core::wire::Resolve::Or,
                 Arc::new(move |high| {
                     if let Some(regs) = weak.upgrade() {
                         Timer::set_standby(&regs, high);
@@ -631,7 +631,7 @@ pub static CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// If something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&CLASS)
 }
 
@@ -640,7 +640,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// If the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Timer::new(props)?)))
 }
 
@@ -684,7 +684,7 @@ mod tests {
         poke(&t, 0x08, CTRL_START);
         t.advance_to(40);
         let fresh = Timer::build(27_500_000, 7_500_000);
-        crate::dev::st31::common::assert_round_trip(&t, &fresh);
+        crate::st31::common::assert_round_trip(&t, &fresh);
     }
 
     #[test]

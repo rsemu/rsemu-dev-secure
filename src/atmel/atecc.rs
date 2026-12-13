@@ -44,7 +44,7 @@
 //!   The wake (§6.1) is either the address `0x00` at a low bit rate, as a
 //!   controller makes it, or the `sda` pin itself held low past tWLO, as a
 //!   board that bit-bangs the pulse on a GPIO makes it (`SdaWake`).
-//! * **The SWI transport** (DS40002249B §8), on [`crate::bus::swi`]: the
+//! * **The SWI transport** (DS40002249B §8), on [`rsemu_bus::swi`]: the
 //!   eight-token flags — `0x77` command, `0x88` transmit, `0xBB` idle, `0xCC`
 //!   sleep — the `0x7F`/`0x7D` bit tokens that carry a group least-significant
 //!   bit first, the wake pulse recognised by its width rather than its value,
@@ -216,11 +216,11 @@
 //!
 //! # The single wire on a pin
 //!
-//! [`crate::bus::swi`] carries UART frames, which is the host the data sheet
+//! [`rsemu_bus::swi`] carries UART frames, which is the host the data sheet
 //! designs the wire for. A host can equally **bit-bang** it on one GPIO —
 //! the OneKey Touch bootloader drives its part on `PD13` of its STM32 — and
 //! for that a single-wire part (`interface = "swi"`) reads its `sda` pin as
-//! the wire itself, the way [`crate::bus::i2c::wires`] is the edge-level face
+//! the wire itself, the way [`rsemu_bus::i2c::wires`] is the edge-level face
 //! of the I²C fabric:
 //!
 //! ```text
@@ -310,7 +310,7 @@
 //! **Every byte this part calls random comes from the board's seed**
 //! (`CLAUDE.md`, "Determinism"). A `seed` property is mixed with the device's
 //! instance path at realize through
-//! [`crate::core::rand::derive_seed`], and the resulting
+//! [`rsemu_core::rand::derive_seed`], and the resulting
 //! [`Stream`] is what `Random`, `Nonce`, `GenKey` and `PrivWrite`'s key
 //! material draw from; the stream's position is saved in the snapshot. Two runs
 //! of one machine file therefore generate the *same* key pair and hash to the
@@ -346,7 +346,7 @@
 //!
 //! # Time
 //!
-//! **The scheduler owns it** (`CLAUDE.md`). Like [`super::at24c`] this is a
+//! **The scheduler owns it** (`CLAUDE.md`). Like [`super::at24c`](https://docs.rs/rsemu-dev-secure/latest/rsemu_dev_secure/atmel/at24c/) this is a
 //! *lazily advanced* device (`ROADMAP.md` §4.2): it holds its own tick,
 //! publishes the tick its current command finishes on, and is caught up before
 //! anything touches it. A command takes its datasheet execution time, during
@@ -369,7 +369,7 @@
 //!
 //! The wake pulse is the one piece of timing that does *not* belong to the
 //! scheduler, because it is not a duration this device waits out: it is the
-//! width of a frame the host already sent, which [`crate::bus::swi`] reports
+//! width of a frame the host already sent, which [`rsemu_bus::swi`] reports
 //! in nanoseconds and this module compares against its `wake-low-ns`
 //! ([`DEFAULT_WAKE_LOW_NS`], below the data sheet's [`WAKE_LOW_NS`] for the
 //! reason that constant records).
@@ -385,24 +385,24 @@ use purecrypto::ec::ecdh::EcdhPrivateKey;
 use purecrypto::ec::ecdsa::{EcdsaPrivateKey, EcdsaPublicKey, Signature};
 use purecrypto::hash::{Digest, HmacSha256, Sha256};
 
-use crate::bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
-use crate::bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
-use crate::bus::swi::{
+use rsemu_bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
+use rsemu_bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
+use rsemu_bus::swi::{
     BAUD, Flag, SwiLink, SwiSlave, TOKEN_BITS, TOKEN_FRAME_PS, TURNAROUND_NS, Token, bit_ps, links,
 };
-use crate::core::device::{
+use rsemu_core::dev::medium::{self, Medium};
+use rsemu_core::device::{
     Device, DeviceClass, Export, ExportId, PropertySpec, RealizeCtx, ResetKind,
 };
-use crate::core::entropy::EntropyMeter;
-use crate::core::error::{Error, Result};
-use crate::core::props::{Props, ValueKind};
-use crate::core::rand::{Stream, derive_seed};
-use crate::core::sched::LazyHandle;
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{AtomicU64, LockRank, Mutex, Ordering};
-use crate::core::wire::{Drive, FanIn, Level, WireId, WireSource};
-use crate::dev::medium::{self, Medium};
-use crate::machine::realize::Instance;
+use rsemu_core::entropy::EntropyMeter;
+use rsemu_core::error::{Error, Result};
+use rsemu_core::machine::realize::Instance;
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::rand::{Stream, derive_seed};
+use rsemu_core::sched::LazyHandle;
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{AtomicU64, LockRank, Mutex, Ordering};
+use rsemu_core::wire::{Drive, FanIn, Level, WireId, WireSource};
 
 #[cfg(test)]
 mod tests;
@@ -608,7 +608,7 @@ const CONFIG_FIXED: usize = 16;
 ///
 /// 1.3 s, which is the datasheet's figure for a `ChipMode.WatchdogTimeout` of
 /// zero, expressed for a 1 MHz domain — the same convention
-/// [`super::at24c`]'s `write-ticks` uses, and for the same reason: a device
+/// [`super::at24c`](https://docs.rs/rsemu-dev-secure/latest/rsemu_dev_secure/atmel/at24c/)'s `write-ticks` uses, and for the same reason: a device
 /// does not own a frequency, so the number is in *its board's* ticks.
 pub const DEFAULT_WATCHDOG_TICKS: u64 = 1_300_000;
 
@@ -616,7 +616,7 @@ pub const DEFAULT_WATCHDOG_TICKS: u64 = 1_300_000;
 /// data token, in nanoseconds, **as the data sheet states it**.
 ///
 /// 60 µs (DS40002249B §9.3.1, Table 9-3). This is the *part's* number, which is
-/// why [`crate::bus::swi`] does not know it: the wire reports how long each
+/// why [`rsemu_bus::swi`] does not know it: the wire reports how long each
 /// frame held the line low and the silicon decides what that means. It is what
 /// `wake-low-ns = 60000` selects; the default is [`DEFAULT_WAKE_LOW_NS`].
 pub const WAKE_LOW_NS: u64 = 60_000;
@@ -1289,16 +1289,16 @@ impl Atecc {
         let address: u64 = r.or("address", u64::from(DEFAULT_ADDRESS))?;
         let config = r
             .optional_media("config")?
-            .map(crate::core::props::Media::to_bytes);
+            .map(rsemu_core::props::Media::to_bytes);
         let otp = r
             .optional_media("otp")?
-            .map(crate::core::props::Media::to_bytes);
+            .map(rsemu_core::props::Media::to_bytes);
         let data = r
             .optional_media("data")?
-            .map(crate::core::props::Media::to_bytes);
+            .map(rsemu_core::props::Media::to_bytes);
         let counters = r
             .optional_media("counters")?
-            .map(crate::core::props::Media::to_bytes);
+            .map(rsemu_core::props::Media::to_bytes);
         let config_hex = r.optional_str("config-hex")?.map(String::from);
         let data_hex = r.optional_str("data-hex")?.map(String::from);
         let counter_props: [Option<u64>; 2] = [r.optional("counter0")?, r.optional("counter1")?];
@@ -4728,7 +4728,7 @@ impl Shared {
 /// bit-bangs the pulse on a GPIO and then hands the pin back to its I²C
 /// controller (a BitBox02's `i2c_ecc_wake`) is the case this exists for.
 struct SdaWake {
-    inner: Arc<dyn crate::core::wire::WireSink>,
+    inner: Arc<dyn rsemu_core::wire::WireSink>,
     wires: Arc<SlaveWires>,
     shared: Arc<Shared>,
 }
@@ -4739,8 +4739,8 @@ impl ::core::fmt::Debug for SdaWake {
     }
 }
 
-impl crate::core::wire::WireSink for SdaWake {
-    fn set_level(&self, src: crate::core::wire::WireId, line: u32, level: Level) {
+impl rsemu_core::wire::WireSink for SdaWake {
+    fn set_level(&self, src: rsemu_core::wire::WireId, line: u32, level: Level) {
         let was_low = self.wires.sda().net().is_low();
         self.inner.set_level(src, line, level);
         let low = self.wires.sda().net().is_low();
@@ -4754,7 +4754,7 @@ impl crate::core::wire::WireSink for SdaWake {
         // the last round began.
         let handle = self.shared.lazy.lock().clone();
         if let Some(handle) = handle {
-            let _ = handle.sync(crate::core::sched::AccessKind::Guest);
+            let _ = handle.sync(rsemu_core::sched::AccessKind::Guest);
         }
         let woke = {
             let mut state = self.shared.state.lock();
@@ -5227,7 +5227,7 @@ impl ::core::fmt::Debug for SwiPin {
     }
 }
 
-impl crate::core::wire::WireSink for SwiPin {
+impl rsemu_core::wire::WireSink for SwiPin {
     fn set_level(&self, src: WireId, _line: u32, level: Level) {
         self.inputs.set(src, level);
         let low = !self.inputs.all_high();
@@ -5241,7 +5241,7 @@ impl crate::core::wire::WireSink for SwiPin {
         // first, as a bus access would ([`SdaWake`] does the same).
         let handle = self.shared.lazy.lock().clone();
         let at = handle.map(|handle| {
-            let _ = handle.sync(crate::core::sched::AccessKind::Guest);
+            let _ = handle.sync(rsemu_core::sched::AccessKind::Guest);
             // Where the edge was driven: the writer's position, which on a
             // crystal it shares with another runnable is past where `sync`
             // may take the part (`LazyHandle::input_tick`, rsemu #201).
@@ -5573,10 +5573,10 @@ impl Device for Atecc {
     fn sink(
         &self,
         port: &str,
-        sources: &[crate::core::wire::WireId],
-    ) -> Option<crate::core::device::SinkPin> {
+        sources: &[rsemu_core::wire::WireId],
+    ) -> Option<rsemu_core::device::SinkPin> {
         match port {
-            line::SCL_NAME => Some(crate::core::device::SinkPin {
+            line::SCL_NAME => Some(rsemu_core::device::SinkPin {
                 sink: self.wires.sink(line::SCL, sources),
                 line: line::SCL,
             }),
@@ -5588,8 +5588,8 @@ impl Device for Atecc {
                     shared: Arc::clone(&self.shared),
                 });
                 self.swi_pins.lock().push(Arc::clone(&pin));
-                let sink: Arc<dyn crate::core::wire::WireSink> = pin;
-                Some(crate::core::device::SinkPin {
+                let sink: Arc<dyn rsemu_core::wire::WireSink> = pin;
+                Some(rsemu_core::device::SinkPin {
                     sink,
                     line: line::SDA,
                 })
@@ -5601,8 +5601,8 @@ impl Device for Atecc {
                     shared: Arc::clone(&self.shared),
                 });
                 self.sda_sinks.lock().push(Arc::clone(&wake));
-                let sink: Arc<dyn crate::core::wire::WireSink> = wake;
-                Some(crate::core::device::SinkPin {
+                let sink: Arc<dyn rsemu_core::wire::WireSink> = wake;
+                Some(rsemu_core::device::SinkPin {
                     sink,
                     line: line::SDA,
                 })
@@ -5833,7 +5833,7 @@ pub static ATECC_CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// [`Error::Config`] if something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&ATECC_CLASS)
 }
 
@@ -5842,7 +5842,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// [`Error::Config`] if the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Atecc::new(props)?)))
 }
 
@@ -6054,8 +6054,8 @@ impl GpioTail {
 
 /// Register this class's snapshot upgrade steps.
 ///
-/// `crate::machine::default_migrations` calls this, so a save state written by
-/// an older build loads through [`Machine::load`](crate::machine::Machine::load)
+/// [`crate::register`] installs these steps so a save state written by
+/// an older build loads through [`Machine::load`](rsemu_core::machine::Machine::load)
 /// with nothing for the caller to arrange.
 ///
 /// # v2 -> v3: the HMAC context, the session binding, the digest buffer
@@ -6119,7 +6119,7 @@ impl GpioTail {
 /// # Errors
 ///
 /// [`Error::State`] if a step is already registered for this class.
-pub fn migrations(migrations: &mut crate::core::state::Migrations) -> Result<()> {
+pub fn migrations(migrations: &mut rsemu_core::state::Migrations) -> Result<()> {
     // Version 9 appended the single wire's resynchronisation state; a
     // version 8 part had none to be in.
     migrations.register(CLASS_NAME, 8, |r, out| {
@@ -6213,8 +6213,8 @@ const V4_PIN_UNREAD: u8 = 0x02;
 
 /// What the validator should know about `atmel.atecc`.
 #[must_use]
-pub fn schema() -> crate::machine::validate::ClassSchema {
-    use crate::machine::validate::{ClassSchema, PortDir, PropSchema};
+pub fn schema() -> rsemu_core::machine::validate::ClassSchema {
+    use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
     ClassSchema::new(CLASS_NAME)
         .prop(PropSchema::new("part", ValueKind::Str))
         .prop(PropSchema::new("seed", ValueKind::Uint))

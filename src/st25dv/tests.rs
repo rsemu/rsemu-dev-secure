@@ -11,10 +11,10 @@ use super::*;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::core::device::ResetKind;
-use crate::core::props::{Props, Value};
-use crate::core::record::{Channel, Recorder};
-use crate::core::state::{MachineShape, Migrations, StateReader, StateWriter};
+use rsemu_core::device::ResetKind;
+use rsemu_core::props::{Props, Value};
+use rsemu_core::record::{Channel, Recorder};
+use rsemu_core::state::{MachineShape, Migrations, StateReader, StateWriter};
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -1305,7 +1305,7 @@ fn a_truncated_command_at_the_end_of_a_payload_does_nothing() {
 
 #[test]
 fn the_reader_door_is_a_channel_the_seal_knows_how_to_wire() {
-    use crate::core::hosts::HostObjects;
+    use rsemu_core::hosts::HostObjects;
 
     let hosts = HostObjects::new();
     let reader = rf::open(&hosts, "nfc").expect("a fresh table takes one");
@@ -1482,7 +1482,7 @@ fn a_channel_and_a_recorder_carry_a_reader_session() {
         .expect("a registered channel");
     assert!(!part.field(), "nothing is delivered until the machine says");
     recorder
-        .deliver(crate::core::clock::GlobalTime::from_nanos(1_000))
+        .deliver(rsemu_core::clock::GlobalTime::from_nanos(1_000))
         .expect("a round boundary");
     assert!(part.field());
     assert_eq!(recorder.log().len(), 1);

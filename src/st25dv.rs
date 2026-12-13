@@ -28,13 +28,13 @@
 //! ```
 //!
 //! The left-hand side is ordinary device work: an [`I2cSlave`] on the
-//! [`atmel::at24c`](crate::dev::atmel::at24c) pattern, with two device
+//! [`atmel::at24c`](crate::atmel::at24c) pattern, with two device
 //! addresses instead of one and a much larger register file.
 //!
 //! The right-hand side is **not** inside the machine. A reader tapping the tag
 //! is host input crossing into a deterministic simulation, so it goes through
 //! the record/replay seam like a keystroke: [`rf`] declares a
-//! [`HostKind::door`](crate::core::hosts::HostKind::door) and a recorded
+//! [`HostKind::door`](rsemu_core::hosts::HostKind::door) and a recorded
 //! session replays to the same state hash. See that module for the whole
 //! argument.
 //!
@@ -86,7 +86,7 @@
 //! * **The analogue half of energy harvesting.** `EH_MODE`, `EH_EN`, `EH_ON`,
 //!   `FIELD_ON` and `VCC_ON` are digital state a driver reads and they are all
 //!   here; `V_EH` is a current source whose output is a *voltage*, and
-//!   [`core::wire`](crate::core::wire) carries logic levels. There is nothing
+//!   [`core::wire`](rsemu_core::wire) carries logic levels. There is nothing
 //!   to drive and inventing a logic pin for it would be a lie about the part.
 //!   A board that wants harvested power modelled needs an analogue seam this
 //!   tree does not have; until then `EH_ON` is the whole observable effect, and
@@ -199,16 +199,16 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
-use crate::bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
-use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
-use crate::core::error::{Error, Result};
-use crate::core::props::{Props, ValueKind};
-use crate::core::sched::LazyHandle;
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{AtomicU64, LockRank, Mutex, Ordering};
-use crate::core::wire::{Drive, Level, WireId, WireSink, WireSource};
-use crate::machine::realize::Instance;
+use rsemu_bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
+use rsemu_bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
+use rsemu_core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::error::{Error, Result};
+use rsemu_core::machine::realize::Instance;
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::sched::LazyHandle;
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{AtomicU64, LockRank, Mutex, Ordering};
+use rsemu_core::wire::{Drive, Level, WireId, WireSink, WireSource};
 
 pub mod rf;
 
@@ -526,7 +526,7 @@ pub mod pin {
     /// mailbox, which §5.1.2 says needs `VCC`.
     pub const LPD: &str = "lpd";
     /// The wire line number the `LPD` sink answers on, past
-    /// [`crate::bus::i2c::wires::pin::SDA`] so one device can host the two bus
+    /// [`rsemu_bus::i2c::wires::pin::SDA`] so one device can host the two bus
     /// lines and this one without their numbers colliding.
     pub const LPD_LINE: u32 = 2;
 }
@@ -1494,7 +1494,7 @@ impl Shared {
     ///
     /// Every side effect lives in [`Shared::read_taken`], which is what makes
     /// [`I2cSlave::peek`] — the bus-level spelling of
-    /// [`MemAttrs::debug`](crate::core::space::MemAttrs::debug) — free.
+    /// [`MemAttrs::debug`](rsemu_core::space::MemAttrs::debug) — free.
     fn read_byte(&self, state: &State, addr: u16) -> u8 {
         match self.target(state, addr) {
             Target::User(at) => {
@@ -2118,7 +2118,7 @@ impl St25dv {
         let password: u64 = r.or("password", 0)?;
         let image = r
             .optional_media("image")?
-            .map(crate::core::props::Media::to_bytes);
+            .map(rsemu_core::props::Media::to_bytes);
         let bus_name = r.optional_str("bus")?.map(String::from);
         let reader_name = r.or_str("reader", rf::DEFAULT_READER)?.to_string();
         r.finish()?;
@@ -2837,7 +2837,7 @@ pub static ST25DV_CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// [`Error::Config`] if something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&ST25DV_CLASS)
 }
 
@@ -2846,7 +2846,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// [`Error::Config`] if the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(St25dv::new(props)?)))
 }
 
@@ -2859,7 +2859,7 @@ pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
 /// # Errors
 ///
 /// [`Error::State`] if a step is already registered for this class.
-pub fn migrations(migrations: &mut crate::core::state::Migrations) -> Result<()> {
+pub fn migrations(migrations: &mut rsemu_core::state::Migrations) -> Result<()> {
     migrations.register(CLASS_NAME, 3, |r, out| {
         let body = r.take(r.remaining())?;
         out.extend_from_slice(body);
@@ -2871,8 +2871,8 @@ pub fn migrations(migrations: &mut crate::core::state::Migrations) -> Result<()>
 
 /// What the validator should know about `st.st25dv`.
 #[must_use]
-pub fn schema() -> crate::machine::validate::ClassSchema {
-    use crate::machine::validate::{ClassSchema, PortDir, PropSchema};
+pub fn schema() -> rsemu_core::machine::validate::ClassSchema {
+    use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
     ClassSchema::new(CLASS_NAME)
         .prop(PropSchema::new("density", ValueKind::Str).values(Density::NAMES))
         .prop(PropSchema::new("gpo", ValueKind::Str).values(GpoStyle::NAMES))

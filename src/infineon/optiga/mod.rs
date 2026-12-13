@@ -147,7 +147,7 @@
 //!
 //! **Every random byte comes from the board's seed** (`CLAUDE.md`,
 //! "Determinism"), mixed with this instance's path at realize
-//! ([`crate::core::rand::derive_seed`]); the stream's position is in the
+//! ([`rsemu_core::rand::derive_seed`]); the stream's position is in the
 //! snapshot. From a second stream of that seed the part is *manufactured* at
 //! realize: its UID, its device key in `0xE0F0`, its Platform Binding Secret
 //! in `0xE140`, and a device certificate for that key in `0xE0E0`, signed by a
@@ -206,20 +206,20 @@ pub use app::{
 };
 pub use link::{DATA_REG_LEN_MAX, PCTR_PRESENCE, fcs, frame, open, p_hash, seal};
 
-use crate::bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
-use crate::bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
-use crate::core::device::{
+use rsemu_bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
+use rsemu_bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
+use rsemu_core::device::{
     Device, DeviceClass, Export, ExportId, PropertySpec, RealizeCtx, ResetKind, SinkPin,
 };
-use crate::core::entropy::EntropyMeter;
-use crate::core::error::{Error, Result};
-use crate::core::props::{Props, Value, ValueKind};
-use crate::core::rand::{Stream, derive_seed};
-use crate::core::sched::LazyHandle;
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{LockRank, Mutex};
-use crate::core::wire::{FanIn, Level, Resolve, WireId, WireSink, WireSource};
-use crate::machine::realize::Instance;
+use rsemu_core::entropy::EntropyMeter;
+use rsemu_core::error::{Error, Result};
+use rsemu_core::machine::realize::Instance;
+use rsemu_core::props::{Props, Value, ValueKind};
+use rsemu_core::rand::{Stream, derive_seed};
+use rsemu_core::sched::LazyHandle;
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::wire::{FanIn, Level, Resolve, WireId, WireSink, WireSource};
 
 use app::{App, Ctx};
 use link::{Link, Prl, Unwrapped};
@@ -1513,7 +1513,7 @@ pub static OPTIGA_CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// [`Error::Config`] if something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&OPTIGA_CLASS)
 }
 
@@ -1522,7 +1522,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// [`Error::Config`] if the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Optiga::new(props)?)))
 }
 
@@ -1536,7 +1536,7 @@ pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
 /// # Errors
 ///
 /// [`Error::State`] if a step is already registered for this class.
-pub fn migrations(migrations: &mut crate::core::state::Migrations) -> Result<()> {
+pub fn migrations(migrations: &mut rsemu_core::state::Migrations) -> Result<()> {
     migrations.register(CLASS_NAME, 1, |r, out| {
         let body = r.take(r.remaining())?;
         out.extend_from_slice(body);
@@ -1549,8 +1549,8 @@ pub fn migrations(migrations: &mut crate::core::state::Migrations) -> Result<()>
 
 /// What the validator should know about `infineon.optiga`.
 #[must_use]
-pub fn schema() -> crate::machine::validate::ClassSchema {
-    use crate::machine::validate::{ClassSchema, PortDir, PropSchema};
+pub fn schema() -> rsemu_core::machine::validate::ClassSchema {
+    use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
     ClassSchema::new(CLASS_NAME)
         .prop(PropSchema::new("version", ValueKind::Str).values(&["v1", "v3"]))
         .prop(PropSchema::new("seed", ValueKind::Uint))

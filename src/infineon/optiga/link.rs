@@ -13,10 +13,10 @@ use alloc::vec::Vec;
 use purecrypto::cipher::{Aes128, Ccm};
 use purecrypto::hash::{Digest, Hmac, Sha256};
 
-use crate::core::entropy::EntropyMeter;
-use crate::core::error::Result;
-use crate::core::rand::Stream;
-use crate::core::state::{Sink, Source};
+use rsemu_core::entropy::EntropyMeter;
+use rsemu_core::error::Result;
+use rsemu_core::rand::Stream;
+use rsemu_core::state::{Sink, Source};
 
 /// `FCTR.FTYPE`: a control frame (§3.2, Table 3-1).
 const FTYPE_CONTROL: u8 = 0x80;

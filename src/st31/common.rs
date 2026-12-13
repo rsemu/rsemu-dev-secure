@@ -34,7 +34,7 @@
 //!   always clocked.
 //! * `rst` (input): the chip's warm reset, a level held high while the chip
 //!   is in reset. Each block returns to its "RST" values on the rising edge;
-//!   the machine's own reset ([`Device::reset`](crate::core::Device::reset))
+//!   the machine's own reset ([`Device::reset`](rsemu_core::Device::reset))
 //!   is the power-on reset that takes the "POR" values.
 
 use ::core::fmt;
@@ -42,12 +42,12 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::core::device::SinkPin;
-use crate::core::error::{BusError, Error, Result};
-use crate::core::space::{MemAttrs, MemResult};
-use crate::core::sync::{AtomicBool, LockRank, Mutex, Ordering};
-use crate::core::wire::{FanIn, Level, Resolve, WireId, WireSink, WireSource};
-use crate::machine::validate::{ClassSchema, PortDir};
+use rsemu_core::device::SinkPin;
+use rsemu_core::error::{BusError, Error, Result};
+use rsemu_core::machine::validate::{ClassSchema, PortDir};
+use rsemu_core::space::{MemAttrs, MemResult};
+use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
+use rsemu_core::wire::{FanIn, Level, Resolve, WireId, WireSink, WireSource};
 
 /// The name of the bad-address output every block drives.
 pub const ADDR_ERR: &str = "addr-err";
@@ -278,9 +278,9 @@ pub fn ok_or_unknown(known: bool, port: &str, class: &str) -> Result<()> {
 #[derive(Debug)]
 pub struct Lazy {
     /// The catch-up handle.
-    pub link: crate::core::sched::LazyLink,
-    tick: crate::core::sync::AtomicU64,
-    next: crate::core::sync::AtomicU64,
+    pub link: rsemu_core::sched::LazyLink,
+    tick: rsemu_core::sync::AtomicU64,
+    next: rsemu_core::sync::AtomicU64,
 }
 
 impl Default for Lazy {
@@ -294,9 +294,9 @@ impl Lazy {
     #[must_use]
     pub fn new() -> Lazy {
         Lazy {
-            link: crate::core::sched::LazyLink::new(),
-            tick: crate::core::sync::AtomicU64::new(0),
-            next: crate::core::sync::AtomicU64::new(u64::MAX),
+            link: rsemu_core::sched::LazyLink::new(),
+            tick: rsemu_core::sync::AtomicU64::new(0),
+            next: rsemu_core::sync::AtomicU64::new(u64::MAX),
         }
     }
 
@@ -343,7 +343,7 @@ impl Lazy {
     }
 
     /// `Device::attach_lazy`.
-    pub fn attach(&self, handle: crate::core::sched::LazyHandle) {
+    pub fn attach(&self, handle: rsemu_core::sched::LazyHandle) {
         handle.read_at_readers();
         self.link.attach(handle);
     }
@@ -365,8 +365,8 @@ pub fn scale_up(count: u64, num: u64, den: u64) -> u64 {
 
 /// A device's snapshot, as the machine would write it.
 #[cfg(test)]
-pub(crate) fn snapshot(dev: &dyn crate::core::device::Device) -> Vec<u8> {
-    use crate::core::state::{MachineShape, StateWriter};
+pub(crate) fn snapshot(dev: &dyn rsemu_core::device::Device) -> Vec<u8> {
+    use rsemu_core::state::{MachineShape, StateWriter};
     let class = dev.class();
     let mut shape = MachineShape::new();
     shape.add_device("dev", class.name).unwrap();
@@ -383,10 +383,10 @@ pub(crate) fn snapshot(dev: &dyn crate::core::device::Device) -> Vec<u8> {
 /// restored block saves byte for byte what the original did.
 #[cfg(test)]
 pub(crate) fn assert_round_trip(
-    saved: &dyn crate::core::device::Device,
-    restored: &dyn crate::core::device::Device,
+    saved: &dyn rsemu_core::device::Device,
+    restored: &dyn rsemu_core::device::Device,
 ) {
-    use crate::core::state::{Migrations, StateReader};
+    use rsemu_core::state::{Migrations, StateReader};
     let bytes = snapshot(saved);
     assert_ne!(
         bytes,

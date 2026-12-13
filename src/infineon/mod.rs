@@ -11,14 +11,14 @@
 #[cfg_attr(docsrs, doc(cfg(feature = "dev-optiga")))]
 pub mod optiga;
 
-use crate::core::error::Result;
+use rsemu_core::error::Result;
 
 /// Add every class in this module to a registry.
 ///
 /// # Errors
 ///
-/// [`crate::core::Error::Config`] if something already claimed one of the names.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+/// [`rsemu_core::Error::Config`] if something already claimed one of the names.
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     #[cfg(feature = "dev-optiga")]
     optiga::register(registry)?;
     let _ = registry;
@@ -29,8 +29,8 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 ///
 /// # Errors
 ///
-/// [`crate::core::Error::Config`] if a class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+/// [`rsemu_core::Error::Config`] if a class is already bound.
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     #[cfg(feature = "dev-optiga")]
     optiga::bind(bindings)?;
     let _ = bindings;
@@ -39,7 +39,7 @@ pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
 
 /// What the validator should know about every class here.
 #[must_use]
-pub fn schemas() -> alloc::vec::Vec<crate::machine::validate::ClassSchema> {
+pub fn schemas() -> alloc::vec::Vec<rsemu_core::machine::validate::ClassSchema> {
     alloc::vec![
         #[cfg(feature = "dev-optiga")]
         optiga::schema(),

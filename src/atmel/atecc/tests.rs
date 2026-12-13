@@ -20,14 +20,14 @@ use super::*;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::bus::i2c::wires::{MasterEvent, MasterOp, MasterWires, pin as line};
-use crate::bus::swi::{BAUD, TOKEN_FRAME_PS, tokens_of};
-use crate::core::device::{Deferred, ResetKind};
-use crate::core::hosts::HostObjects;
-use crate::core::props::{Media, Value};
-use crate::core::space::{MemResult, RamStore, RequesterId};
-use crate::core::state::{MachineShape, Migrations, StateReader, StateWriter};
-use crate::core::wire::{Wire, WireId, WireSource};
+use rsemu_bus::i2c::wires::{MasterEvent, MasterOp, MasterWires, pin as line};
+use rsemu_bus::swi::{BAUD, TOKEN_FRAME_PS, tokens_of};
+use rsemu_core::device::{Deferred, ResetKind};
+use rsemu_core::hosts::HostObjects;
+use rsemu_core::props::{Media, Value};
+use rsemu_core::space::{MemResult, RamStore, RequesterId};
+use rsemu_core::state::{MachineShape, Migrations, StateReader, StateWriter};
+use rsemu_core::wire::{Wire, WireId, WireSource};
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -619,7 +619,7 @@ fn random_before_the_config_zone_is_locked_is_the_fixed_pattern_and_after_is_see
 
 #[test]
 fn the_entropy_meter_counts_random_as_delivered_and_genkey_as_internal() {
-    use crate::core::EntropyReading;
+    use rsemu_core::EntropyReading;
     let (dev, bus) = blank();
     let meter = Device::export(&dev, ExportId::ENTROPY_METER)
         .and_then(|e| EntropyMeter::from_export(&e))
@@ -1512,7 +1512,7 @@ fn realize_is_what_mixes_the_path_in() {
     assert_ne!(dev.stream_seed(), before);
     assert_eq!(
         dev.stream_seed(),
-        crate::core::rand::derive_seed(1, "board/atecc")
+        rsemu_core::rand::derive_seed(1, "board/atecc")
     );
 }
 
@@ -2649,7 +2649,7 @@ fn older(v_now: &[u8], drop: usize, version: u32) -> Vec<u8> {
 }
 
 /// How many bytes `write` puts in a chunk.
-fn encoded_len(write: impl FnOnce(&mut crate::core::state::ChunkWriter<'_>)) -> usize {
+fn encoded_len(write: impl FnOnce(&mut rsemu_core::state::ChunkWriter<'_>)) -> usize {
     let mut shape = MachineShape::new();
     shape.add_device("t", CLASS_NAME).unwrap();
     let mut w = StateWriter::new(shape);
@@ -2764,11 +2764,11 @@ fn a_v4_snapshot_keeps_its_authorisation_and_its_pin() {
 /// counts the changes it was told about.
 #[derive(Debug, Default)]
 struct Probe {
-    level: crate::core::sync::AtomicU32,
-    changes: crate::core::sync::AtomicU32,
+    level: rsemu_core::sync::AtomicU32,
+    changes: rsemu_core::sync::AtomicU32,
 }
 
-impl crate::core::wire::WireSink for Probe {
+impl rsemu_core::wire::WireSink for Probe {
     fn set_level(&self, _src: WireId, _line: u32, level: Level) {
         let level = u32::from(level.is_high());
         if self.level.swap(level, Ordering::Relaxed) != level {
@@ -2796,16 +2796,13 @@ fn gpio_part(byte16: u8) -> (Atecc, Arc<I2cBus>, WireSource, WireSource, Arc<Pro
         ("interface", Value::Str("swi".into())),
         ("watchdog-ticks", Value::Uint(0)),
     ]);
-    let ids = crate::core::wire::WireIdAllocator::new();
+    let ids = rsemu_core::wire::WireIdAllocator::new();
     let (part, other) = (ids.alloc(), ids.alloc());
     let probe = Arc::new(Probe::default());
     let wire = Wire::builder()
         .source(part)
         .source(other)
-        .sink(
-            Arc::clone(&probe) as Arc<dyn crate::core::wire::WireSink>,
-            0,
-        )
+        .sink(Arc::clone(&probe) as Arc<dyn rsemu_core::wire::WireSink>, 0)
         .build_shared();
     let source = WireSource::new(Arc::clone(&wire), part);
     Device::connect(&dev, GPIO_PIN, source.clone()).unwrap();
@@ -3439,7 +3436,7 @@ fn a_provisioned_part_keeps_its_serial_slots_and_pin_counter_through_a_drive() {
     // ...behind the drive the host installed: a new part is the old one,
     // serial, slots, locks and counters, and the end of the run writes
     // back what changed.
-    let medium = crate::dev::medium::from_bytes(&image);
+    let medium = rsemu_core::dev::medium::from_bytes(&image);
     let (new, bus) = backed(
         Arc::clone(&medium),
         &[("interface", Value::Str("swi".into()))],
@@ -3524,7 +3521,7 @@ impl Medium for ReadOnly {
         self.0.read_at(offset, dst)
     }
     fn write_at(&self, _offset: u64, _src: &[u8]) -> MemResult {
-        Err(crate::core::error::BusError::Protected)
+        Err(rsemu_core::error::BusError::Protected)
     }
     fn is_read_only(&self) -> bool {
         true
@@ -4159,7 +4156,7 @@ impl PinBench {
         let net = Wire::builder()
             .sources(&ids)
             .sink(pin.sink, pin.line)
-            .resolved(crate::core::wire::Pull::Up)
+            .resolved(rsemu_core::wire::Pull::Up)
             .build_shared();
         dev.connect(line::SDA_NAME, WireSource::new(Arc::clone(&net), PIN_PART))
             .expect("the part drives sda");

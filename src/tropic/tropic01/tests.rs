@@ -16,10 +16,10 @@ use purecrypto::ec::ecdsa::EcdsaPublicKey;
 use purecrypto::ec::ecdsa::Signature;
 use purecrypto::ec::ed25519::Ed25519Signature;
 
-use crate::bus::spi::SpiBus;
-use crate::core::entropy::EntropyMeter;
-use crate::core::props::{Media, Value};
-use crate::core::state::{MachineShape, Migrations, StateReader, StateWriter};
+use rsemu_bus::spi::SpiBus;
+use rsemu_core::entropy::EntropyMeter;
+use rsemu_core::props::{Media, Value};
+use rsemu_core::state::{MachineShape, Migrations, StateReader, StateWriter};
 
 // ---------------------------------------------------------------------------
 // Fixtures

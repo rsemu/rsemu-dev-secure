@@ -76,16 +76,16 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
-use crate::core::error::{BusError, Result};
-use crate::core::props::Props;
-use crate::core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{LockRank, Mutex};
-use crate::core::value::{Endian, Width};
-use crate::core::wire::{Level, WireId, WireSource};
-use crate::machine::Instance;
-use crate::machine::validate::{ClassSchema, PortDir};
+use rsemu_core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::error::{BusError, Result};
+use rsemu_core::machine::Instance;
+use rsemu_core::machine::validate::{ClassSchema, PortDir};
+use rsemu_core::props::Props;
+use rsemu_core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::value::{Endian, Width};
+use rsemu_core::wire::{Level, WireId, WireSource};
 
 use super::common::{self, Common};
 
@@ -490,7 +490,7 @@ impl Device for RegFile {
             let weak = Arc::downgrade(&self.regs);
             return Some(self.regs.common.input(
                 sources,
-                crate::core::wire::Resolve::Or,
+                rsemu_core::wire::Resolve::Or,
                 Arc::new(move |high| {
                     if high && let Some(regs) = weak.upgrade() {
                         let mut v = regs.values.lock();
@@ -563,7 +563,7 @@ const ALL: [(&DeviceClass, &Layout); 4] = [
 /// # Errors
 ///
 /// If a name is already taken.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     for (class, _) in ALL {
         registry.add(class)?;
     }
@@ -575,7 +575,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// If a class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLK.class, |props| Ok(Arc::new(RegFile::new(&CLK, props)?)))?;
     bindings.bind(SYSINFO.class, |props| {
         Ok(Arc::new(RegFile::new(&SYSINFO, props)?))
@@ -640,7 +640,7 @@ mod tests {
         let c = RegFile::build(&CLK);
         poke(&c, 0x10, 1);
         poke(&c, 0x20, 5);
-        crate::dev::st31::common::assert_round_trip(&c, &RegFile::build(&CLK));
+        crate::st31::common::assert_round_trip(&c, &RegFile::build(&CLK));
     }
 
     #[test]

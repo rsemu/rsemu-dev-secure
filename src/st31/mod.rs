@@ -41,10 +41,10 @@ pub mod wdt;
 
 use alloc::vec::Vec;
 
-use crate::core::Registry;
-use crate::core::error::Result;
-use crate::machine::Bindings;
-use crate::machine::validate::ClassSchema;
+use rsemu_core::Registry;
+use rsemu_core::error::Result;
+use rsemu_core::machine::Bindings;
+use rsemu_core::machine::validate::ClassSchema;
 
 /// Add every ST31 class to `registry`.
 ///

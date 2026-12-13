@@ -13,9 +13,9 @@ mod common;
 
 use std::sync::Arc;
 
-use crate::common::machine::{Machine, catalog};
 use rsemu_bus::uart::{LinkEnd, Side};
 use rsemu_core::clock::GlobalTime;
+use rsemu_core::machine::Machine;
 use rsemu_core::space::MemAttrs;
 use rsemu_core::value::Width;
 
@@ -60,14 +60,14 @@ fn board() -> Machine {
 /// The catalog board, with `probe` at the user-code entry point `0x100` and
 /// the reader's end of the ISO 7816 link.
 fn board_with(probe: &[u8]) -> (Machine, Arc<LinkEnd>) {
-    let entry = catalog::machine("st31h320").expect("in the catalog");
+    let catalog = common::catalog();
+    let entry = catalog.machine("st31h320").expect("in the catalog");
     let mut flash = vec![0xffu8; 0x100 + probe.len()];
     flash[0x100..].copy_from_slice(probe);
-    let mut options = catalog::build_options().expect("options");
+    let mut options = catalog.build_options();
     options.realize.media.insert("st31-flash", flash);
     let link = rsemu_bus::uart::links::open(&options.realize.hosts, "iso7816").expect("link");
-    let registry = catalog::registry().expect("registry");
-    let m = crate::common::machine::build(entry.name, entry.source, &registry, &options)
+    let m = rsemu_core::machine::build(entry.name, entry.source, catalog.registry(), &options)
         .unwrap_or_else(|e| panic!("does not realize: {e}"));
     (m, link.end(Side::A))
 }

@@ -58,16 +58,16 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
-use crate::bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
-use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
-use crate::core::error::{Error, Result};
-use crate::core::props::{Props, ValueKind};
-use crate::core::sched::LazyHandle;
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{AtomicU64, LockRank, Mutex, Ordering};
-use crate::core::wire::{Level, WireId, WireSink, WireSource};
-use crate::machine::realize::Instance;
+use rsemu_bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
+use rsemu_bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
+use rsemu_core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::error::{Error, Result};
+use rsemu_core::machine::realize::Instance;
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::sched::LazyHandle;
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{AtomicU64, LockRank, Mutex, Ordering};
+use rsemu_core::wire::{Level, WireId, WireSink, WireSource};
 
 #[cfg(test)]
 mod tests;
@@ -129,7 +129,7 @@ pub mod pin {
     pub const WP: &str = "wp";
     /// The wire line number the `WP` sink answers on.
     ///
-    /// Numbered past [`crate::bus::i2c::wires::pin::SDA`] so one device can host
+    /// Numbered past [`rsemu_bus::i2c::wires::pin::SDA`] so one device can host
     /// the two bus lines and this one without their line numbers colliding.
     pub const WP_LINE: u32 = 2;
 }
@@ -256,7 +256,7 @@ impl At24c {
         let write_ticks: u64 = r.or("write-ticks", DEFAULT_WRITE_TICKS)?;
         let image = r
             .optional_media("image")?
-            .map(crate::core::props::Media::to_bytes);
+            .map(rsemu_core::props::Media::to_bytes);
         let bus_name = r.optional_str("bus")?.map(String::from);
         r.finish()?;
 
@@ -941,7 +941,7 @@ pub static AT24C_CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// [`Error::Config`] if something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&AT24C_CLASS)
 }
 
@@ -950,14 +950,14 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// [`Error::Config`] if the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(At24c::new(props)?)))
 }
 
 /// What the validator should know about `atmel.at24c`.
 #[must_use]
-pub fn schema() -> crate::machine::validate::ClassSchema {
-    use crate::machine::validate::{ClassSchema, PortDir, PropSchema};
+pub fn schema() -> rsemu_core::machine::validate::ClassSchema {
+    use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
     ClassSchema::new(CLASS_NAME)
         .prop(PropSchema::new("chip", ValueKind::Uint).range(0, 7))
         .prop(PropSchema::new("size", ValueKind::Uint).range(1, MAX_SIZE))

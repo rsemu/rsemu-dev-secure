@@ -12,12 +12,12 @@ use super::*;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::core::device::{Deferred, Device, ExportId, ResetKind};
-use crate::core::entropy::EntropyMeter;
-use crate::core::hosts::HostObjects;
-use crate::core::props::{Media, Value};
-use crate::core::space::{RamStore, RequesterId};
-use crate::core::state::{MachineShape, Migrations, StateReader, StateWriter};
+use rsemu_core::device::{Deferred, Device, ExportId, ResetKind};
+use rsemu_core::entropy::EntropyMeter;
+use rsemu_core::hosts::HostObjects;
+use rsemu_core::props::{Media, Value};
+use rsemu_core::space::{RamStore, RequesterId};
+use rsemu_core::state::{MachineShape, Migrations, StateReader, StateWriter};
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -994,7 +994,7 @@ fn realize_mixes_the_path_in() {
     Device::realize(&dev, &mut ctx).unwrap();
     assert_eq!(
         dev.stream_seed(),
-        crate::core::rand::derive_seed(1, "board/se2")
+        rsemu_core::rand::derive_seed(1, "board/se2")
     );
 }
 
@@ -1005,7 +1005,7 @@ fn realize_mixes_the_path_in() {
 /// A part behind a host medium installed as `se2`, as `--drive se2=…` does.
 fn backed(medium: Arc<dyn Medium>, props: &[(&str, Value)]) -> Result<(Ds28c36, Arc<I2cBus>)> {
     let hosts = Arc::new(HostObjects::new());
-    crate::dev::medium::install(&hosts, "se2", medium).expect("nothing else claimed the slot");
+    rsemu_core::dev::medium::install(&hosts, "se2", medium).expect("nothing else claimed the slot");
     let mut p = Props::new()
         .with("drive", "se2")
         .with("seed", Value::Uint(1))
@@ -1115,14 +1115,14 @@ fn a_drive_that_is_not_this_model_s_part_is_refused() {
     let (dev, _) = blank();
     let mut image = dev.image();
     image[COMPUTE_S_TAG.len() - 1] ^= 1;
-    assert!(backed(crate::dev::medium::from_bytes(&image), &[]).is_err());
+    assert!(backed(rsemu_core::dev::medium::from_bytes(&image), &[]).is_err());
     // A counter flag that is neither 0 nor 1.
     let mut image = dev.image();
     *image.last_mut().unwrap() = 2;
-    assert!(backed(crate::dev::medium::from_bytes(&image), &[]).is_err());
+    assert!(backed(rsemu_core::dev::medium::from_bytes(&image), &[]).is_err());
     // A part a read-only medium holds loads; changing it then fails the flush.
     let image = dev.image();
-    let ro = Arc::new(ReadOnly(crate::dev::medium::from_bytes(&image)));
+    let ro = Arc::new(ReadOnly(rsemu_core::dev::medium::from_bytes(&image)));
     let (dev, bus) = backed(ro, &[]).unwrap();
     Device::flush(&dev).unwrap();
     assert_eq!(write_memory(&dev, &bus, 5, &[5; 32]), RESULT_OK);
@@ -1137,11 +1137,11 @@ impl Medium for ReadOnly {
     fn capacity(&self) -> u64 {
         self.0.capacity()
     }
-    fn read_at(&self, offset: u64, dst: &mut [u8]) -> crate::core::space::MemResult {
+    fn read_at(&self, offset: u64, dst: &mut [u8]) -> rsemu_core::space::MemResult {
         self.0.read_at(offset, dst)
     }
-    fn write_at(&self, _offset: u64, _src: &[u8]) -> crate::core::space::MemResult {
-        Err(crate::core::error::BusError::Protected)
+    fn write_at(&self, _offset: u64, _src: &[u8]) -> rsemu_core::space::MemResult {
+        Err(rsemu_core::error::BusError::Protected)
     }
     fn is_read_only(&self) -> bool {
         true

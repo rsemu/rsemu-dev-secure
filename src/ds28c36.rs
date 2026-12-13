@@ -103,7 +103,7 @@
 //!
 //! **Every byte this part calls random comes from the board's seed**
 //! (`CLAUDE.md`, "Determinism"), mixed with the instance path at realize
-//! through [`crate::core::rand::derive_seed`], exactly as `atmel.atecc` does.
+//! through [`rsemu_core::rand::derive_seed`], exactly as `atmel.atecc` does.
 //! The draws (§8): the ROM-options random field, re-rolled **only when Read
 //! Memory of page 28 executes** and latched for the Page Auth that follows;
 //! the 8-byte device challenge of each Encrypted Read; and the private key of
@@ -150,21 +150,21 @@ use purecrypto::ec::ecdh::EcdhPrivateKey;
 use purecrypto::ec::ecdsa::{EcdsaPrivateKey, EcdsaPublicKey, Signature};
 use purecrypto::hash::{Digest, HmacSha256, Sha256};
 
-use crate::bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
-use crate::bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
-use crate::core::device::{
+use rsemu_bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
+use rsemu_bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
+use rsemu_core::dev::medium::{self, Medium};
+use rsemu_core::device::{
     Device, DeviceClass, Export, ExportId, PropertySpec, RealizeCtx, ResetKind, SinkPin,
 };
-use crate::core::entropy::EntropyMeter;
-use crate::core::error::{Error, Result};
-use crate::core::props::{Props, ValueKind};
-use crate::core::rand::{Stream, derive_seed};
-use crate::core::sched::LazyHandle;
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{AtomicU64, LockRank, Mutex, Ordering};
-use crate::core::wire::{WireId, WireSource};
-use crate::dev::medium::{self, Medium};
-use crate::machine::realize::Instance;
+use rsemu_core::entropy::EntropyMeter;
+use rsemu_core::error::{Error, Result};
+use rsemu_core::machine::realize::Instance;
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::rand::{Stream, derive_seed};
+use rsemu_core::sched::LazyHandle;
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{AtomicU64, LockRank, Mutex, Ordering};
+use rsemu_core::wire::{WireId, WireSource};
 
 #[cfg(test)]
 mod tests;
@@ -533,10 +533,10 @@ impl Ds28c36 {
         let seed: u64 = r.or("seed", 0u64)?;
         let image = r
             .optional_media("image")?
-            .map(crate::core::props::Media::to_bytes);
+            .map(rsemu_core::props::Media::to_bytes);
         let protection = r
             .optional_media("protection")?
-            .map(crate::core::props::Media::to_bytes);
+            .map(rsemu_core::props::Media::to_bytes);
         let rom_id: Option<u64> = r.optional("rom-id")?;
         let exec_scale: u64 = r.or("exec-scale", 1u64)?;
         let drive = r.optional_str("drive")?.map(String::from);
@@ -1855,7 +1855,7 @@ pub static DS28C36_CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// [`Error::Config`] if something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&DS28C36_CLASS)
 }
 
@@ -1864,14 +1864,14 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// [`Error::Config`] if the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Ds28c36::new(props)?)))
 }
 
 /// What the validator should know about `maxim.ds28c36`.
 #[must_use]
-pub fn schema() -> crate::machine::validate::ClassSchema {
-    use crate::machine::validate::{ClassSchema, PortDir, PropSchema};
+pub fn schema() -> rsemu_core::machine::validate::ClassSchema {
+    use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
     ClassSchema::new(CLASS_NAME)
         .prop(PropSchema::new("seed", ValueKind::Uint))
         .prop(PropSchema::new("image", ValueKind::Media))

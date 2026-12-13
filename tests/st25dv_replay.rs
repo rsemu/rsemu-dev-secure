@@ -36,11 +36,11 @@ mod common;
 
 use std::sync::Arc;
 
-use crate::common::machine::{BuildOptions, Machine, catalog};
 use rsemu_bus::i2c::{Ack, Address, Direction, I2cBus, buses};
 use rsemu_core::clock::GlobalTime;
 use rsemu_core::device::ResetKind;
 use rsemu_core::hosts::HostObjects;
+use rsemu_core::machine::{BuildOptions, Machine};
 use rsemu_core::record::{Channel, InputLog, Recorder};
 use rsemu_core::wire::Level;
 use rsemu_dev_secure::st25dv::rf;
@@ -82,12 +82,12 @@ const QUIET: &[u8] = b"";
 
 /// Build the board against a host-object table the caller keeps.
 fn build(hosts: &Arc<HostObjects>) -> Machine {
+    let catalog = common::catalog();
     let mut options = BuildOptions::new()
-        .with_classes(catalog::classes())
-        .with_bindings(catalog::bindings().expect("this build's bindings"));
+        .with_classes(catalog.classes().clone())
+        .with_bindings(catalog.bindings().clone());
     options.realize.hosts = Arc::clone(hosts);
-    let registry = catalog::registry().expect("this build's registry");
-    match crate::common::machine::build("st25dv.machine", BOARD, &registry, &options) {
+    match rsemu_core::machine::build("st25dv.machine", BOARD, catalog.registry(), &options) {
         Ok(m) => m,
         Err(e) => panic!("the ST25DV board does not realize: {e}"),
     }
@@ -339,16 +339,16 @@ fn a_recorded_session_replays_to_the_same_state_hash_and_the_same_responses() {
 
 #[test]
 fn a_board_whose_reader_has_no_channel_refuses_to_build() {
+    let catalog = common::catalog();
     let recorder = Arc::new(Recorder::recording());
     let hosts = Arc::new(HostObjects::new());
     hosts.seal(Arc::clone(&recorder)).expect("an empty table");
 
     let mut options = BuildOptions::new()
-        .with_classes(catalog::classes())
-        .with_bindings(catalog::bindings().expect("this build's bindings"));
+        .with_classes(catalog.classes().clone())
+        .with_bindings(catalog.bindings().clone());
     options.realize.hosts = hosts;
-    let registry = catalog::registry().expect("this build's registry");
-    let err = crate::common::machine::build("st25dv.machine", BOARD, &registry, &options)
+    let err = rsemu_core::machine::build("st25dv.machine", BOARD, catalog.registry(), &options)
         .expect_err("the reader has no channel");
     let text = format!("{err}");
     assert!(
@@ -360,18 +360,18 @@ fn a_board_whose_reader_has_no_channel_refuses_to_build() {
 
 #[test]
 fn sealing_during_realize_wires_the_reader_rather_than_refusing_the_board() {
+    let catalog = common::catalog();
     // The other half of the seal's contract, and the half a board actually
     // takes: `HostKind::door` carries a sink factory, so a caller who never
     // declared the channel gets a *recorded* reader instead of an error.
     let recorder = Arc::new(Recorder::recording());
     let hosts = Arc::new(HostObjects::new());
     let mut options = BuildOptions::new()
-        .with_classes(catalog::classes())
-        .with_bindings(catalog::bindings().expect("this build's bindings"));
+        .with_classes(catalog.classes().clone())
+        .with_bindings(catalog.bindings().clone());
     options.realize.hosts = Arc::clone(&hosts);
     options.realize.recorder = Some(Arc::clone(&recorder));
-    let registry = catalog::registry().expect("this build's registry");
-    crate::common::machine::build("st25dv.machine", BOARD, &registry, &options)
+    rsemu_core::machine::build("st25dv.machine", BOARD, catalog.registry(), &options)
         .expect("the seal wires a door it knows how to feed");
 
     assert!(hosts.is_sealed());

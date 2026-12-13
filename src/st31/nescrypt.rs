@@ -66,18 +66,18 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
-use crate::core::error::{BusError, Result};
-use crate::core::props::Props;
-use crate::core::space::{
+use rsemu_core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::error::{BusError, Result};
+use rsemu_core::machine::Instance;
+use rsemu_core::machine::validate::{ClassSchema, PortDir};
+use rsemu_core::props::Props;
+use rsemu_core::space::{
     AccessConstraints, MemAttrs, MemOps, MemResult, RamStore, Region, RegionRef,
 };
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{LockRank, Mutex};
-use crate::core::value::{Endian, Width};
-use crate::core::wire::{Level, WireId, WireSource};
-use crate::machine::Instance;
-use crate::machine::validate::{ClassSchema, PortDir};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::value::{Endian, Width};
+use rsemu_core::wire::{Level, WireId, WireSource};
 
 use super::common::{self, Common};
 
@@ -860,7 +860,7 @@ impl Device for Nescrypt {
         st.nprime = u128::from(r.read_u64()?) | u128::from(r.read_u64()?) << 64;
         let ram = r.read_bytes()?;
         if ram.len() as u64 != RAM_BYTES {
-            return Err(crate::core::error::Error::State(
+            return Err(rsemu_core::error::Error::State(
                 "snapshot has a NESCRYPT RAM of the wrong size".into(),
             ));
         }
@@ -931,7 +931,7 @@ pub static CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// If something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&CLASS)
 }
 
@@ -940,7 +940,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// If the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Nescrypt::new(props)?)))
 }
 
@@ -988,7 +988,7 @@ mod tests {
         put(&n, 0x00, 1, 0x0123_4567_89ab_cdef_0011_2233_4455_6677);
         poke(&n, 0x0c, 1);
         poke(&n, 0x14, 0x04);
-        crate::dev::st31::common::assert_round_trip(&n, &Nescrypt::build().unwrap());
+        crate::st31::common::assert_round_trip(&n, &Nescrypt::build().unwrap());
     }
 
     #[test]

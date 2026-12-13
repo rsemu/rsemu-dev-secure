@@ -9,11 +9,11 @@ use super::*;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::bus::i2c::wires::{MasterEvent, MasterOp, MasterWires, pin as line};
-use crate::core::device::ResetKind;
-use crate::core::props::{Props, Value};
-use crate::core::state::{MachineShape, Migrations, StateReader, StateWriter};
-use crate::core::wire::{Wire, WireId, WireSource};
+use rsemu_bus::i2c::wires::{MasterEvent, MasterOp, MasterWires, pin as line};
+use rsemu_core::device::ResetKind;
+use rsemu_core::props::{Props, Value};
+use rsemu_core::state::{MachineShape, Migrations, StateReader, StateWriter};
+use rsemu_core::wire::{Wire, WireId, WireSource};
 
 /// A part with the given properties, on a bus nothing else can reach.
 fn part(props: &[(&str, Value)]) -> (At24c, Arc<I2cBus>) {
@@ -427,7 +427,7 @@ fn an_image_fills_the_array_and_an_oversized_one_is_refused() {
     let mut p = Props::new();
     p.insert(
         "image",
-        Value::Media(crate::core::props::Media::new("eeprom", &[1u8, 2, 3][..])),
+        Value::Media(rsemu_core::props::Media::new("eeprom", &[1u8, 2, 3][..])),
     );
     let eeprom = At24c::new(&p).unwrap();
     assert_eq!(eeprom.byte(0), Some(1));
@@ -438,7 +438,7 @@ fn an_image_fills_the_array_and_an_oversized_one_is_refused() {
     p.insert("size", Value::Uint(128));
     p.insert(
         "image",
-        Value::Media(crate::core::props::Media::new("eeprom", vec![0u8; 200])),
+        Value::Media(rsemu_core::props::Media::new("eeprom", vec![0u8; 200])),
     );
     assert!(At24c::new(&p).is_err());
 }

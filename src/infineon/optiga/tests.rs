@@ -17,10 +17,10 @@ use purecrypto::ec::ecdh::EcdhPrivateKey;
 use purecrypto::ec::ecdsa::{EcdsaPrivateKey, EcdsaPublicKey, Signature};
 use purecrypto::hash::{Digest, Hmac, Sha256};
 
-use crate::core::entropy::EntropyMeter;
-use crate::core::props::Media;
-use crate::core::state::{MachineShape, Migrations, StateReader, StateWriter};
-use crate::core::wire::Wire;
+use rsemu_core::entropy::EntropyMeter;
+use rsemu_core::props::Media;
+use rsemu_core::state::{MachineShape, Migrations, StateReader, StateWriter};
+use rsemu_core::wire::Wire;
 
 // ---------------------------------------------------------------------------
 // A master, from the protocol specification

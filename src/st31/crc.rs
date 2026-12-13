@@ -44,16 +44,16 @@ use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 
-use crate::core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
-use crate::core::error::Result;
-use crate::core::props::Props;
-use crate::core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{LockRank, Mutex};
-use crate::core::value::{Endian, Width};
-use crate::core::wire::{WireId, WireSource};
-use crate::machine::Instance;
-use crate::machine::validate::ClassSchema;
+use rsemu_core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::error::Result;
+use rsemu_core::machine::Instance;
+use rsemu_core::machine::validate::ClassSchema;
+use rsemu_core::props::Props;
+use rsemu_core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::value::{Endian, Width};
+use rsemu_core::wire::{WireId, WireSource};
 
 use super::common::{self, Common};
 
@@ -180,7 +180,7 @@ impl MemOps for Regs {
         }
         if attrs.debug {
             // Feeding the engine from a debugger would corrupt the guest's sum.
-            return Err(crate::core::error::BusError::BadAccess);
+            return Err(rsemu_core::error::BusError::BadAccess);
         }
         let value = common::word(src);
         let mut state = self.state.lock();
@@ -309,7 +309,7 @@ pub static CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// If something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&CLASS)
 }
 
@@ -318,7 +318,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// If the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Crc::new(props)?)))
 }
 
@@ -353,7 +353,7 @@ mod tests {
         let c = Crc::build();
         poke(&c, 0x0c, 0x1);
         poke(&c, 0x00, 0x31);
-        crate::dev::st31::common::assert_round_trip(&c, &Crc::build());
+        crate::st31::common::assert_round_trip(&c, &Crc::build());
     }
 
     #[test]

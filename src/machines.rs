@@ -5,7 +5,7 @@
 
 // Every board is optional; a build with none still compiles this module.
 #[allow(unused_imports)]
-use crate::machine::{BuiltinImage, Catalog, CatalogEntry};
+use rsemu_core::machine::{BuiltinImage, Catalog, CatalogEntry};
 
 /// An ST31H320 secure microcontroller on its own: IO0 on the uart link
 /// `iso7816`, which a host opens. Only `st31-flash`, the user flash, is
@@ -33,7 +33,7 @@ static ST31H320_CHIP: &str = include_str!("../machines/st31h320-chip.machine");
 /// If a board or template of the same name and different text is already in
 /// the catalog, or registering a family fails.
 #[allow(unused_variables)]
-pub(crate) fn register(c: &mut Catalog) -> crate::core::Result<()> {
+pub(crate) fn register(c: &mut Catalog) -> rsemu_core::Result<()> {
     #[cfg(feature = "machine-st31h320")]
     {
         c.add_machine(&ST31H320)?;

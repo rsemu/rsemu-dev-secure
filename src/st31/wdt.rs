@@ -33,18 +33,18 @@ use ::core::fmt;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 
-use crate::core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
-use crate::core::error::{BusError, Result};
-use crate::core::props::Props;
-use crate::core::props::ValueKind;
-use crate::core::sched::LazyHandle;
-use crate::core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{LockRank, Mutex};
-use crate::core::value::{Endian, Width};
-use crate::core::wire::{Level, Resolve, WireId, WireSource};
-use crate::machine::Instance;
-use crate::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::error::{BusError, Result};
+use rsemu_core::machine::Instance;
+use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::props::Props;
+use rsemu_core::props::ValueKind;
+use rsemu_core::sched::LazyHandle;
+use rsemu_core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::value::{Endian, Width};
+use rsemu_core::wire::{Level, Resolve, WireId, WireSource};
 
 use super::common::{self, Common, Lazy};
 
@@ -135,7 +135,7 @@ struct Regs {
     lazy: Lazy,
     err: Mutex<Option<WireSource>>,
     /// The chip's reset is held (`rst` high).
-    held: crate::core::sync::AtomicBool,
+    held: rsemu_core::sync::AtomicBool,
 }
 
 impl fmt::Debug for Regs {
@@ -311,7 +311,7 @@ impl Wdt {
             state: Mutex::with_rank(LockRank::DEVICE, State::reset(0)),
             lazy: Lazy::new(),
             err: Mutex::with_rank(LockRank::WIRE, None),
-            held: crate::core::sync::AtomicBool::new(false),
+            held: rsemu_core::sync::AtomicBool::new(false),
         });
         regs.publish(&regs.state.lock().clone());
         let region = Arc::new(Region::io(
@@ -356,7 +356,7 @@ impl Device for Wdt {
     }
 
     fn reset(&self, _kind: ResetKind) {
-        let held = self.regs.held.load(crate::core::sync::Ordering::Acquire);
+        let held = self.regs.held.load(rsemu_core::sync::Ordering::Acquire);
         Wdt::warm_reset(&self.regs, held);
     }
 
@@ -439,7 +439,7 @@ impl Device for Wdt {
             Some(Arc::new(move |high| {
                 if let Some(regs) = weak.upgrade() {
                     regs.lazy.sync_marked();
-                    regs.held.store(high, crate::core::sync::Ordering::Release);
+                    regs.held.store(high, rsemu_core::sync::Ordering::Release);
                     Wdt::warm_reset(&regs, high);
                 }
             })),
@@ -483,7 +483,7 @@ pub static CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// If something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&CLASS)
 }
 
@@ -492,7 +492,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// If the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Wdt::new(props)?)))
 }
 
@@ -532,7 +532,7 @@ mod tests {
         let w = Wdt::build();
         poke(&w, 0x08, 2);
         poke(&w, 0x04, 0x1234);
-        crate::dev::st31::common::assert_round_trip(&w, &Wdt::build());
+        crate::st31::common::assert_round_trip(&w, &Wdt::build());
     }
 
     #[test]

@@ -59,17 +59,17 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
-use crate::core::error::Result;
-use crate::core::props::Props;
-use crate::core::sched::{Budget, Consumed, TickCursor};
-use crate::core::space::MemAttrs;
-use crate::core::state::{ChunkReader, ChunkWriter};
-use crate::core::value::Width;
-use crate::core::wire::{WireId, WireSource};
-use crate::cpu::arm::v7m::ArmV7m;
-use crate::machine::validate::ClassSchema;
-use crate::machine::{BindCtx, Instance};
+use rsemu_core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::error::Result;
+use rsemu_core::machine::validate::ClassSchema;
+use rsemu_core::machine::{BindCtx, Instance};
+use rsemu_core::props::Props;
+use rsemu_core::sched::{Budget, Consumed, TickCursor};
+use rsemu_core::space::MemAttrs;
+use rsemu_core::state::{ChunkReader, ChunkWriter};
+use rsemu_core::value::Width;
+use rsemu_core::wire::{WireId, WireSource};
+use rsemu_cpu_arm::v7m::ArmV7m;
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "st31.core";
@@ -231,12 +231,12 @@ impl Device for Core {
     fn set_spin_detector(
         &self,
         cpu: u32,
-        detector: Option<Arc<crate::core::spin::Detector>>,
+        detector: Option<Arc<rsemu_core::spin::Detector>>,
     ) -> bool {
         self.inner.set_spin_detector(cpu, detector)
     }
 
-    fn exceptions(&self) -> Option<Vec<crate::core::trace::ExceptionCount>> {
+    fn exceptions(&self) -> Option<Vec<rsemu_core::trace::ExceptionCount>> {
         self.inner.exceptions()
     }
 
@@ -307,7 +307,7 @@ pub static CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// If something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&CLASS)
 }
 
@@ -316,7 +316,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// If the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Core::new(props)?)))
 }
 
@@ -324,7 +324,7 @@ pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
 /// `cpu.arm.v7m` takes.
 #[must_use]
 pub fn schema() -> ClassSchema {
-    let mut s = crate::cpu::arm::v7m::schema();
+    let mut s = rsemu_cpu_arm::v7m::schema();
     s.class = alloc::string::String::from(CLASS_NAME);
     s
 }

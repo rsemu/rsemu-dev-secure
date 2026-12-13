@@ -30,7 +30,7 @@ const SLOTS: usize = 25;
 pub fn build(seed: u64) -> Vec<u8> {
     let mut area = alloc::vec![0xffu8; super::nvm::SYS_BYTES as usize];
     // Traceability, docs/platforms/st31h320.md, "Traceability".
-    let serial = crate::core::rand::derive_seed(seed, "st31-serial").to_be_bytes();
+    let serial = rsemu_core::rand::derive_seed(seed, "st31-serial").to_be_bytes();
     area[0x00..0x07].copy_from_slice(&serial[1..8]);
     area[0x07..0x09].copy_from_slice(&[0x00, 0xde]);
     area[0x09] = 0x03;

@@ -17,10 +17,10 @@ use purecrypto::ec::ecdsa::{EcdsaPrivateKey, EcdsaPublicKey, Signature};
 use purecrypto::hash::{Digest, Hmac, Sha256, Sha384, Sha512};
 
 use super::link::{fixed, p_hash, read_list, write_list};
-use crate::core::entropy::EntropyMeter;
-use crate::core::error::Result;
-use crate::core::rand::Stream;
-use crate::core::state::{Sink, Source};
+use rsemu_core::entropy::EntropyMeter;
+use rsemu_core::error::Result;
+use rsemu_core::rand::Stream;
+use rsemu_core::state::{Sink, Source};
 
 /// A failed command's Last Error Code (SRM Table 17).
 pub(super) type Code = u8;

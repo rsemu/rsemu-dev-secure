@@ -100,8 +100,8 @@
 //! # Keys, randomness and determinism
 //!
 //! Everything the part calls random comes from the board's `seed`, mixed with
-//! the instance path at realize ([`crate::core::rand::derive_seed`]), exactly
-//! as [`crate::dev::atmel::atecc`] does (`CLAUDE.md`, "Determinism"). There are
+//! the instance path at realize ([`rsemu_core::rand::derive_seed`]), exactly
+//! as [`crate::atmel::atecc`] does (`CLAUDE.md`, "Determinism"). There are
 //! two streams because the part has two TRNGs (DS §7.12): TRNG1 feeds the
 //! handshake's ephemeral keys and `ECC_Key_Generate`, TRNG2 feeds
 //! `Random_Value_Get`, so a host asking for random bytes cannot shift the keys
@@ -150,20 +150,20 @@ use purecrypto::ec::ecdsa::EcdsaPrivateKey;
 use purecrypto::ec::{Ed25519PrivateKey, X25519PrivateKey};
 use purecrypto::hash::{Digest, HmacSha256, Kmac256, Sha256};
 
-use crate::bus::spi::pin as spi_pin;
-use crate::bus::spi::{ChipSelect, Format, MAX_CHIP_SELECTS, SlavePins, SpiSlave, buses};
-use crate::core::device::{
+use rsemu_bus::spi::pin as spi_pin;
+use rsemu_bus::spi::{ChipSelect, Format, MAX_CHIP_SELECTS, SlavePins, SpiSlave, buses};
+use rsemu_core::device::{
     Device, DeviceClass, Export, ExportId, PropertySpec, RealizeCtx, ResetKind, SinkPin,
 };
-use crate::core::entropy::EntropyMeter;
-use crate::core::error::{Error, Result};
-use crate::core::props::{Props, ValueKind};
-use crate::core::rand::{Stream, derive_seed};
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{LockRank, Mutex};
-use crate::core::wire::{Level, WireId, WireSource};
-use crate::machine::realize::Instance;
-use crate::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::entropy::EntropyMeter;
+use rsemu_core::error::{Error, Result};
+use rsemu_core::machine::realize::Instance;
+use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::rand::{Stream, derive_seed};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::wire::{Level, WireId, WireSource};
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "tropic.tropic01";
@@ -1920,7 +1920,7 @@ impl Tropic01 {
     }
 
     /// This part as a bus slave, for a test or an embedder that wires its own
-    /// [`SpiBus`](crate::bus::spi::SpiBus).
+    /// [`SpiBus`](rsemu_bus::spi::SpiBus).
     #[must_use]
     pub fn slave(&self) -> Arc<dyn SpiSlave> {
         Arc::clone(&self.shared) as Arc<dyn SpiSlave>
@@ -2361,7 +2361,7 @@ pub static CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// [`Error::Config`] if something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&CLASS)
 }
 
@@ -2370,7 +2370,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// [`Error::Config`] if the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Tropic01::new(props)?)))
 }
 

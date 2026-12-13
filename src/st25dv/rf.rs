@@ -33,10 +33,10 @@
 //!
 //! * A board built against a table that was **already sealed** onto a recorder
 //!   with no `st25dv-rf:<name>` channel is refused at
-//!   [`HostObjects::open`](crate::core::hosts::HostObjects::open) time, naming
+//!   [`HostObjects::open`](rsemu_core::hosts::HostObjects::open) time, naming
 //!   the channel — the tag never gets constructed.
 //! * A board sealed **during realize**, which is what
-//!   [`machine::realize`](mod@crate::machine::realize) does, has its reader
+//!   [`machine::realize`](mod@rsemu_core::machine::realize) does, has its reader
 //!   wired to the recorder automatically, because the kind knows how to build
 //!   its own sink. A caller who forgot to declare the channel gets a recorded
 //!   reader rather than a refusal.
@@ -47,7 +47,7 @@
 //!
 //! # What a recorded session is
 //!
-//! One [`InputEvent`](crate::core::record::InputEvent) payload is a sequence of
+//! One [`InputEvent`](rsemu_core::record::InputEvent) payload is a sequence of
 //! **RF commands, in the tag's own command codes** (DS10925 Table 101): `AAh`
 //! is Write Message, `ACh` is Read Message, `23h` is Read Multiple Blocks. The
 //! recording is therefore readable as what it is — a reader session — rather
@@ -76,12 +76,12 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::core::error::Result;
-use crate::core::hosts::{HostKind, HostObjects};
-use crate::core::props::Props;
-use crate::core::record::{Channel, FnSink, InputSink};
-use crate::core::sync::{LockRank, Mutex};
-use crate::core::wire::Drive;
+use rsemu_core::error::Result;
+use rsemu_core::hosts::{HostKind, HostObjects};
+use rsemu_core::props::Props;
+use rsemu_core::record::{Channel, FnSink, InputSink};
+use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::wire::Drive;
 
 use super::{
     Owed, REQ_BIT_FC, REQ_SOF_FC, RESP_BIT_FC, RESP_DELIM_FC, Series, Shared, State, T1_NOM_FC,
@@ -101,7 +101,7 @@ pub const KIND: HostKind = HostKind::door("st25dv-rf", make_sink);
 ///
 /// # Errors
 ///
-/// [`crate::core::Error::Config`] if another kind of host object already holds that
+/// [`rsemu_core::Error::Config`] if another kind of host object already holds that
 /// name, or if `hosts` is sealed onto a recorder that has no channel for it.
 pub fn open(hosts: &HostObjects, name: &str) -> Result<Arc<Reader>> {
     hosts.open(KIND, name, Reader::new)
@@ -110,7 +110,7 @@ pub fn open(hosts: &HostObjects, name: &str) -> Result<Arc<Reader>> {
 /// The reader door `name` refers to in the build these properties belong to.
 ///
 /// The **device** side, called from `new(props)`: acquiring a host object is
-/// allocation, not an outward action ([`core::hosts`](crate::core::hosts)
+/// allocation, not an outward action ([`core::hosts`](rsemu_core::hosts)
 /// argues the case). A `Props` that belongs to no build gets a private reader,
 /// so a tag a unit test built directly still works and simply meets nobody.
 ///
@@ -468,7 +468,7 @@ impl Reader {
     }
 
     /// Point this door at a tag. Called from
-    /// [`Device::realize`](crate::core::device::Device::realize).
+    /// [`Device::realize`](rsemu_core::device::Device::realize).
     pub(super) fn bind(&self, tag: &Arc<Shared>) {
         self.state.lock().tag = Some(Arc::clone(tag));
     }
@@ -517,7 +517,7 @@ impl Reader {
     /// Apply one recorded payload: a sequence of commands, in order.
     ///
     /// **Not public.** A host reaches this through
-    /// [`Recorder::post`](crate::core::record::Recorder::post) on this reader's
+    /// [`Recorder::post`](rsemu_core::record::Recorder::post) on this reader's
     /// [`channel`], because that is the only path that gets the instant
     /// recorded — which is the whole point of the door. `sink` is the other
     /// end of that path and is the only caller.

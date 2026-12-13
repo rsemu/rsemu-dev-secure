@@ -40,17 +40,17 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind};
-use crate::core::error::{Error, Result};
-use crate::core::props::{Props, ValueKind};
-use crate::core::space::{
+use rsemu_core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind};
+use rsemu_core::error::{Error, Result};
+use rsemu_core::machine::Instance;
+use rsemu_core::machine::validate::{ClassSchema, PropSchema};
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::space::{
     AccessConstraints, AccessPurpose, MemAttrs, MemOps, MemResult, Region, RegionRef, RomStore,
     RomWrite,
 };
-use crate::core::value::{Endian, Width};
-use crate::core::wire::WireSource;
-use crate::machine::Instance;
-use crate::machine::validate::{ClassSchema, PropSchema};
+use rsemu_core::value::{Endian, Width};
+use rsemu_core::wire::WireSource;
 
 use super::common::{self, Common};
 
@@ -246,7 +246,7 @@ pub static CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// If something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&CLASS)
 }
 
@@ -255,7 +255,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// If the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Rom::new(props)?)))
 }
 
@@ -267,17 +267,20 @@ pub fn schema() -> ClassSchema {
         .region("")
         .region("rom")
         .region("hidden")
-        .port(common::ADDR_ERR, crate::machine::validate::PortDir::Out)
+        .port(
+            common::ADDR_ERR,
+            rsemu_core::machine::validate::PortDir::Out,
+        )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::error::BusError;
+    use rsemu_core::error::BusError;
 
     fn hidden(r: &Rom) -> Arc<dyn MemOps> {
         match r.hidden.kind() {
-            crate::core::space::RegionKind::Io(ops) => Arc::clone(ops),
+            rsemu_core::space::RegionKind::Io(ops) => Arc::clone(ops),
             _ => unreachable!(),
         }
     }

@@ -22,7 +22,7 @@
 //!
 //! # The line
 //!
-//! The IO0 pin is a byte-level [`bus::uart`](crate::bus::uart) link (`link`,
+//! The IO0 pin is a byte-level [`bus::uart`](rsemu_bus::uart) link (`link`,
 //! `side`), the same one rsemu's STM32 USART takes in Smartcard mode, so a
 //! board puts the reader's USART on the other end. A frame is a byte: the
 //! link carries no bits, so parity errors, T=0 error signalling and
@@ -88,21 +88,21 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 
-use crate::bus::uart::{LinkEnd, Side};
-use crate::core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
-use crate::core::error::{BusError, Error, Result};
-use crate::core::props::{Props, ValueKind};
-use crate::core::sched::LazyHandle;
-use crate::core::space::{
+use rsemu_bus::uart::{LinkEnd, Side};
+use rsemu_core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::error::{BusError, Error, Result};
+use rsemu_core::host::chardev::CharDevice;
+use rsemu_core::machine::Instance;
+use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::sched::LazyHandle;
+use rsemu_core::space::{
     AccessConstraints, MemAttrs, MemOps, MemResult, RamStore, Region, RegionRef,
 };
-use crate::core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use crate::core::sync::{AtomicBool, LockRank, Mutex, Ordering};
-use crate::core::value::{Endian, Width};
-use crate::core::wire::{Level, Resolve, WireId, WireSource};
-use crate::host::chardev::CharDevice;
-use crate::machine::Instance;
-use crate::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
+use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
+use rsemu_core::value::{Endian, Width};
+use rsemu_core::wire::{Level, Resolve, WireId, WireSource};
 
 use super::common::{self, Common, Lazy};
 
@@ -676,7 +676,7 @@ impl Iart {
         r.touch("clock");
         r.finish()?;
         let link = match link_name {
-            Some(name) => Some(crate::bus::uart::links::attach(props, &name)?.end(side)),
+            Some(name) => Some(rsemu_bus::uart::links::attach(props, &name)?.end(side)),
             None => None,
         };
         Iart::build(link)
@@ -784,7 +784,7 @@ impl Device for Iart {
         let mut ram = [0u8; RAM_BYTES as usize];
         let _ = self.regs.ram.read_at(0, &mut ram);
         w.write_bytes(&ram)?;
-        crate::bus::uart::save_in_flight(self.regs.link.as_deref(), w)
+        rsemu_bus::uart::save_in_flight(self.regs.link.as_deref(), w)
     }
 
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
@@ -838,7 +838,7 @@ impl Device for Iart {
             ));
         }
         let _ = self.regs.ram.write_at(0, ram);
-        crate::bus::uart::load_in_flight(self.regs.link.as_deref(), r)?;
+        rsemu_bus::uart::load_in_flight(self.regs.link.as_deref(), r)?;
         let mut live = self.regs.state.lock();
         *live = st;
         self.regs.publish(&live);
@@ -951,7 +951,7 @@ pub static CLASS: DeviceClass = DeviceClass {
 /// # Errors
 ///
 /// If something already claimed the name.
-pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
+pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     registry.add(&CLASS)
 }
 
@@ -960,7 +960,7 @@ pub fn register(registry: &mut crate::core::Registry) -> Result<()> {
 /// # Errors
 ///
 /// If the class is already bound.
-pub fn bind(bindings: &mut crate::machine::Bindings) -> Result<()> {
+pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     bindings.bind(CLASS_NAME, |props| Ok(Arc::new(Iart::new(props)?)))
 }
 
@@ -985,7 +985,7 @@ pub fn schema() -> ClassSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bus::uart::UartLink;
+    use rsemu_bus::uart::UartLink;
 
     fn peek(i: &Iart, off: u64) -> u32 {
         let mut b = [0u8; 4];
@@ -1013,7 +1013,7 @@ mod tests {
         poke(&iart, 0x20, 3);
         poke(&iart, 0x2c, 5);
         let (fresh, _other) = setup();
-        crate::dev::st31::common::assert_round_trip(&iart, &fresh);
+        crate::st31::common::assert_round_trip(&iart, &fresh);
     }
 
     #[test]
