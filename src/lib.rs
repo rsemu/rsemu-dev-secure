@@ -101,7 +101,7 @@ pub mod machines;
 // module.
 #[allow(unused_variables)]
 pub fn register(c: &mut crate::machine::Catalog) -> crate::core::Result<()> {
-    c.family("dev-secure", |c| {
+    c.versioned_family("dev-secure", crate::VERSION, |c| {
         #[cfg(any(feature = "dev-at24c", feature = "dev-atecc"))]
         c.add_classes(
             crate::dev::atmel::register,
