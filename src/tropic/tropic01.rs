@@ -44,8 +44,9 @@
 //!   `0x8005`, initial value 0, non-reflected; sent low byte first), `CRC_ERR`
 //!   for a bad checksum or a `REQ_LEN` of 253–255, `Resend_Req`,
 //!   `Get_Info_Req` (the certificate store, CHIP_ID and the two firmware
-//!   versions), `Handshake_Req`, `Encrypted_Cmd_Req` with the command split
-//!   across frames (`REQ_CONT`) and the result split into 128-byte frames
+//!   versions set by `riscv-fw-version` and `spect-fw-version`), `Handshake_Req`,
+//!   `Encrypted_Cmd_Req` with the command split across frames (`REQ_CONT`)
+//!   and the result split into 128-byte frames
 //!   (`RES_CONT`, DS §7.3.7), `Encrypted_Session_Abt`, `Sleep_Req` (gated by
 //!   `CFG_SLEEP_MODE`), `Startup_Req` with the regular and the maintenance
 //!   reboot (gated by `CFG_START_UP[MAINTENANCE_ENA]`), and `Get_Log_Req`
@@ -403,9 +404,9 @@ const FUNCTIONALITY_COS: u16 = 0x100;
 /// The handshake's protocol name, padded to 32 bytes (DS §7.4.1).
 pub const PROTOCOL_NAME: [u8; 32] = *b"Noise_KK1_25519_AESGCM_SHA256\0\0\0";
 
-/// The firmware versions `Get_Info_Req` reports, `[RFU, patch, minor, major]`
-/// (the byte order libtropic's examples print): 1.0.0 for both.
-const FW_VERSION: [u8; 4] = [0x00, 0x00, 0x00, 0x01];
+/// Both versions default to 1.0.0 in `Get_Info_Req` wire order
+/// `[RFU, patch, minor, major]` (the byte order libtropic's examples print).
+const DEFAULT_FW_VERSION: [u8; 4] = [0x00, 0x00, 0x00, 0x01];
 
 // ---------------------------------------------------------------------------
 // Framing helpers, public so a host model (and a test) frames exactly as the
@@ -718,7 +719,8 @@ struct Pending {
     resendable: bool,
 }
 
-/// Everything a snapshot carries, plus the derived [`Identity`].
+/// Everything a snapshot carries, plus the derived [`Identity`] and fixed
+/// firmware versions from the machine description.
 #[derive(Debug)]
 struct State {
     nv: Nv,
@@ -751,6 +753,8 @@ struct State {
     /// TRNG2: `Random_Value_Get`.
     trng2: Stream,
     identity: Identity,
+    riscv_fw_version: [u8; 4],
+    spect_fw_version: [u8; 4],
     /// What the TRNGs have handed out (see "The entropy meter"). Not saved,
     /// untouched by a power cycle.
     meter: Arc<EntropyMeter>,
@@ -1131,7 +1135,14 @@ impl State {
                 let id = self.identity.chip_id;
                 self.reply(STATUS_REQ_OK, &id);
             }
-            INFO_RISCV_FW | INFO_SPECT_FW => self.reply(STATUS_REQ_OK, &FW_VERSION),
+            INFO_RISCV_FW => {
+                let version = self.riscv_fw_version;
+                self.reply(STATUS_REQ_OK, &version);
+            }
+            INFO_SPECT_FW => {
+                let version = self.spect_fw_version;
+                self.reply(STATUS_REQ_OK, &version);
+            }
             INFO_FW_BANK if self.mode == Mode::Maintenance => {
                 // An empty bank header: there is no firmware image here.
                 self.reply(STATUS_REQ_OK, &[0xff; INFO_BLOCK]);
@@ -1758,14 +1769,14 @@ pub struct Tropic01 {
     pins: Arc<SlavePins>,
 }
 
-/// Parse a 32-byte key written as 64 hex digits.
-fn hex32(name: &str, text: &str) -> Result<[u8; 32]> {
+/// Parse a fixed-size property written as two hex digits per byte.
+fn hex_bytes<const N: usize>(name: &str, text: &str) -> Result<[u8; N]> {
     let bad = || Error::Config {
         at: String::from(CLASS_NAME),
-        message: alloc::format!("`{name}` is not 64 hex digits (a 32-byte key)"),
+        message: alloc::format!("`{name}` must be exactly {} hex digits", 2 * N),
     };
     let digits = text.as_bytes();
-    if digits.len() != 64 {
+    if digits.len() != 2 * N {
         return Err(bad());
     }
     let nibble = |c: u8| match c {
@@ -1774,7 +1785,7 @@ fn hex32(name: &str, text: &str) -> Result<[u8; 32]> {
         b'A'..=b'F' => Some(c - b'A' + 10),
         _ => None,
     };
-    let mut out = [0u8; 32];
+    let mut out = [0u8; N];
     for (i, pair) in digits.chunks(2).enumerate() {
         out[i] = (nibble(pair[0]).ok_or_else(bad)? << 4) | nibble(pair[1]).ok_or_else(bad)?;
     }
@@ -1825,12 +1836,16 @@ impl Tropic01 {
     ///   certificate. Defaults to a synthesised chain.
     /// * `chip-id` — media holding the 128-byte CHIP_ID object. Defaults to a
     ///   synthesised one with a seed-derived serial number.
+    /// * `riscv-fw-version`, `spect-fw-version` — each reported version as eight
+    ///   hex digits in `Get_Info_Req` order, `[RFU, patch, minor, major]`.
+    ///   For example, `"00040302"` reports 2.3.4. Each defaults to `"00000001"`
+    ///   (1.0.0). These values stay fixed across reboots.
     ///
     /// # Errors
     ///
     /// [`Error::Property`] for an unknown property, [`Error::Config`] for a
-    /// key that is not 64 hex digits, an image larger than what it fills, or
-    /// a chip select out of range.
+    /// malformed hex key or firmware version, an image larger than what it
+    /// fills, or a chip select out of range.
     pub fn new(props: &Props) -> Result<Tropic01> {
         let mut r = props.reader();
         let seed: u64 = r.or("seed", 0u64)?;
@@ -1840,12 +1855,12 @@ impl Tropic01 {
         for (slot, key) in pairing.iter_mut().enumerate() {
             let name = alloc::format!("pairing-key-{slot}");
             if let Some(text) = r.optional_str(&name)? {
-                *key = hex32(&name, text)?;
+                *key = hex_bytes(&name, text)?;
             }
         }
         let st_priv = r
             .optional_str("st-priv")?
-            .map(|text| hex32("st-priv", text))
+            .map(|text| hex_bytes("st-priv", text))
             .transpose()?;
         let i_config = r
             .optional_media("i-config")?
@@ -1859,6 +1874,12 @@ impl Tropic01 {
             .optional_media("certificate-store")?
             .map(|m| m.to_bytes().to_vec());
         let chip_id = r.optional_media("chip-id")?.map(|m| m.to_bytes().to_vec());
+        let mut fw_version = |name: &str| match r.optional_str(name)? {
+            Some(text) => hex_bytes(name, text),
+            None => Ok(DEFAULT_FW_VERSION),
+        };
+        let riscv_fw_version = fw_version("riscv-fw-version")?;
+        let spect_fw_version = fw_version("spect-fw-version")?;
         r.finish()?;
 
         let bad = |message: String| Error::Config {
@@ -1891,7 +1912,10 @@ impl Tropic01 {
             nv.r_config = words;
         }
         let shared = Shared {
-            state: Mutex::with_rank(LockRank::DEVICE, State::placeholder(nv)),
+            state: Mutex::with_rank(
+                LockRank::DEVICE,
+                State::placeholder(nv, riscv_fw_version, spect_fw_version),
+            ),
             gpo: Mutex::with_rank(LockRank::LEAF, None),
             board_seed: seed,
             st_priv,
@@ -1971,11 +1995,12 @@ impl Tropic01 {
 }
 
 impl State {
-    /// A state with `nv` and nothing else decided yet; [`Tropic01::new`]
-    /// fills in the identity and the streams straight after.
-    fn placeholder(nv: Nv) -> State {
+    /// [`Tropic01::new`] fills in the identity and the streams straight after.
+    fn placeholder(nv: Nv, riscv_fw_version: [u8; 4], spect_fw_version: [u8; 4]) -> State {
         State {
             nv,
+            riscv_fw_version,
+            spect_fw_version,
             mode: Mode::Idle,
             session: None,
             l3_rx: Vec::new(),
@@ -2350,6 +2375,20 @@ pub static CLASS: DeviceClass = DeviceClass {
             required: false,
             summary: "the 128-byte CHIP_ID object (default: synthesised)",
         },
+        PropertySpec {
+            name: "riscv-fw-version",
+            kind: ValueKind::Str,
+            required: false,
+            summary: "RISC-V firmware, 8 hex digits in RFU, patch, minor, major order \
+                      (default 00000001)",
+        },
+        PropertySpec {
+            name: "spect-fw-version",
+            kind: ValueKind::Str,
+            required: false,
+            summary: "SPECT firmware, 8 hex digits in RFU, patch, minor, major order \
+                      (default 00000001)",
+        },
     ],
     construct: |props| Ok(Box::new(Tropic01::new(props)?)),
 };
@@ -2388,6 +2427,8 @@ pub fn schema() -> ClassSchema {
         .prop(PropSchema::new("r-config", ValueKind::Media))
         .prop(PropSchema::new("certificate-store", ValueKind::Media))
         .prop(PropSchema::new("chip-id", ValueKind::Media))
+        .prop(PropSchema::new("riscv-fw-version", ValueKind::Str))
+        .prop(PropSchema::new("spect-fw-version", ValueKind::Str))
         .port(spi_pin::SCK_NAME, PortDir::In)
         .port(spi_pin::MOSI_NAME, PortDir::In)
         .port(spi_pin::CS_NAME, PortDir::In)

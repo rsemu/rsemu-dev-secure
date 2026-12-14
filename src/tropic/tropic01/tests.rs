@@ -308,8 +308,49 @@ fn a_frame_with_a_bad_crc_gets_crc_err_and_is_ignored() {
     // And the host repeating itself works.
     assert_eq!(
         l2(&bus, REQ_GET_INFO, &[INFO_RISCV_FW, 0]),
-        (STATUS_REQ_OK, FW_VERSION.to_vec())
+        (STATUS_REQ_OK, vec![0, 0, 0, 1])
     );
+}
+
+#[test]
+fn get_info_reports_each_firmware_version_in_wire_order_across_resets() {
+    let (dev, bus) = build(
+        Props::new()
+            .with("riscv-fw-version", Value::Str("00040302".into()))
+            .with("spect-fw-version", Value::Str("00aB0605".into())),
+    );
+    let check = || {
+        assert_eq!(
+            l2(&bus, REQ_GET_INFO, &[INFO_RISCV_FW, 0]),
+            (STATUS_REQ_OK, vec![0, 4, 3, 2])
+        );
+        assert_eq!(
+            l2(&bus, REQ_GET_INFO, &[INFO_SPECT_FW, 0]),
+            (STATUS_REQ_OK, vec![0, 0xab, 6, 5])
+        );
+    };
+    check();
+    assert_eq!(
+        l2(&bus, REQ_STARTUP, &[STARTUP_MAINTENANCE]).0,
+        STATUS_REQ_OK
+    );
+    check();
+    dev.reset(ResetKind::Cold);
+    check();
+}
+
+#[test]
+fn firmware_versions_default_independently_to_1_0_0() {
+    for (name, other) in [
+        ("riscv-fw-version", INFO_SPECT_FW),
+        ("spect-fw-version", INFO_RISCV_FW),
+    ] {
+        let (_, bus) = build(Props::new().with(name, Value::Str("00000002".into())));
+        assert_eq!(
+            l2(&bus, REQ_GET_INFO, &[other, 0]),
+            (STATUS_REQ_OK, vec![0, 0, 0, 1])
+        );
+    }
 }
 
 #[test]
@@ -1153,6 +1194,12 @@ fn a_power_cycle_keeps_the_memories_and_drops_the_session() {
 
 #[test]
 fn bad_properties_are_refused() {
+    for name in ["riscv-fw-version", "spect-fw-version"] {
+        for text in ["000001", "0000000100", "0000000g"] {
+            let props = Props::new().with(name, Value::Str(text.into()));
+            assert!(matches!(Tropic01::new(&props), Err(Error::Config { .. })));
+        }
+    }
     assert!(Tropic01::new(&Props::new().with("pairing-key-0", Value::Str("12".into()))).is_err());
     assert!(
         Tropic01::new(&Props::new().with("chip-id", Value::Media(Media::new("c", vec![0u8; 129]))))
