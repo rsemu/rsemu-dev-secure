@@ -572,10 +572,11 @@ fn pairing_keys_write_read_and_invalidate() {
 
 #[test]
 fn user_access_privileges_follow_the_session_slot() {
-    // R-Config: CFG_UAP_PING = 0x01, Ping only from pairing slot 0 (the
-    // datasheet's own example, DS §7.5.2).
+    // Allow only pairing slot 0 to ping (DS §7.5.2) or to read the first
+    // group of user data slots, including empty ones.
     let mut r_config = vec![0xffu8; CONFIG_WORDS * 4];
     r_config[0x100..0x104].copy_from_slice(&1u32.to_le_bytes());
+    r_config[usize::from(CFG_UAP_R_MEM_DATA_READ)] = 1;
     let (dev, bus) = build(
         Props::new()
             .with("pairing-key-0", Value::Str(hex(&pubkey(SH0_PRIV))))
@@ -584,10 +585,18 @@ fn user_access_privileges_follow_the_session_slot() {
     );
     let mut host = session(&dev, &bus);
     assert_eq!(host.l3(&bus, CMD_PING, b"a").unwrap()[0], RESULT_OK);
+    assert_eq!(
+        host.l3(&bus, CMD_R_MEM_READ, &slot_arg(8)).unwrap(),
+        [RESULT_OK, 0, 0, 0]
+    );
     let mut other = handshake(&bus, SH1_PRIV, 1, dev.st_pub()).unwrap();
     assert_eq!(
         other.l3(&bus, CMD_PING, b"a").unwrap(),
         vec![RESULT_UNAUTHORIZED]
+    );
+    assert_eq!(
+        other.l3(&bus, CMD_R_MEM_READ, &slot_arg(8)).unwrap(),
+        [RESULT_UNAUTHORIZED]
     );
     // UNAUTHORIZED is a valid result: the session carries on.
     assert!(dev.in_session());
@@ -648,8 +657,8 @@ fn user_data_must_be_erased_before_it_is_written_again() {
     );
     assert_eq!(
         host.l3(&bus, CMD_R_MEM_READ, &slot_arg(300)).unwrap(),
-        vec![RESULT_FAIL],
-        "DS §7.6: reading an erased slot is FAIL"
+        [RESULT_OK, 0, 0, 0],
+        "an erased slot has RES_SIZE = 4 and no data"
     );
     assert_eq!(
         host.l3(&bus, CMD_R_MEM_READ, &slot_arg(512)).unwrap(),

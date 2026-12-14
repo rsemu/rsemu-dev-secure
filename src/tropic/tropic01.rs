@@ -23,11 +23,10 @@
 //!   *AN002*: Appendix A, the MAC-and-Destroy sequence.
 //! * **libtropic** v4.2.0, Tropic Square's host library, under the Clear BSD
 //!   licence (checked before it was opened: `LICENSE.md` at that tag is
-//!   BSD-3-Clause-Clear, permissive and MIT-compatible). It was read for three
-//!   facts the PDFs leave implicit, and is credited where each is used: the
-//!   byte order of the L2 CRC on the wire, the X.509 certificate-store header
-//!   that `Get_Info_Req` serves, and the CHIP_ID field layout. No code was
-//!   copied. Copyright (c) 2020-2026 Tropic Square s.r.o., used under the
+//!   BSD-3-Clause-Clear, permissive and MIT-compatible). It clarifies the
+//!   byte order of the L2 CRC, the X.509 certificate-store header, the
+//!   CHIP_ID field layout and how a host recognises an empty user data slot.
+//!   No code was copied. Copyright (c) 2020-2026 Tropic Square s.r.o., under the
 //!   Clear BSD licence.
 //!
 //! No emulator was consulted (`ROADMAP.md` §1).
@@ -63,7 +62,8 @@
 //!   `ECC_Key_Generate/Store/Read/Erase`, `ECDSA_Sign`, `EDDSA_Sign`,
 //!   `MCounter_Init/Update/Get` and `MAC_And_Destroy`, each behind its
 //!   `CFG_UAP_*` privilege (DS §7.5, API §5.2) so a session opened with the
-//!   wrong pairing slot gets `UNAUTHORIZED`.
+//!   wrong pairing slot gets `UNAUTHORIZED`. Reading an erased user data
+//!   slot returns `RESULT_OK` and three padding bytes (`RES_SIZE = 4`).
 //! * **The GPO pin** (DS §7.3.3, `CFG_GPO`): in `INTERRUPT` mode it rises when
 //!   an L2 response is ready and falls as it starts to be read.
 //!
@@ -1468,12 +1468,10 @@ impl State {
                 *cell = Some(data[3..].to_vec());
                 bare(RESULT_OK)
             }
-            // DS §7.6: "When trying to read erased User Data partition slot,
-            // TROPIC01 returns RESULT = FAIL."
-            CMD_R_MEM_READ => match cell {
-                Some(bytes) => ok_with(3, bytes),
-                None => bare(RESULT_FAIL),
-            },
+            // API Table 25 allows zero data bytes. libtropic v4.2.0
+            // (lt_in__r_mem_data_read) recognises an empty slot by this
+            // length. The FAIL described in DS §7.6 is an error to the host.
+            CMD_R_MEM_READ => ok_with(3, cell.as_deref().unwrap_or_default()),
             _ => {
                 *cell = None;
                 bare(RESULT_OK)
