@@ -12,10 +12,9 @@
 //!   serial number drawn from the board's seed, product ID `00 DE`, test and
 //!   module dates, the shield counters at `0xFFFF_FFFF` ("no event"), the
 //!   bytes that read the same on every chip measured, and `0xFF` elsewhere.
-//! * **The service table** (`0x0080_6E90`, 25 four-byte slots): each slot is
-//!   `b .; nop`. That is all the code there is: the services themselves are
-//!   Rust, in [`st31.core`](super::core), which notices a core parked on a
-//!   slot and does the work.
+//! * **The service table** (`0x0080_6E90`, 25 four-byte slots): `b .; nop`
+//!   invokes the handlers in [`st31.core`](super::core). The idle hook
+//!   branches to a short Thumb routine so the core executes WFE itself.
 //! * Everything else is erased (`0xFF`).
 
 use alloc::vec::Vec;
@@ -24,6 +23,37 @@ use alloc::vec::Vec;
 const TABLE_AT: usize = 0x6e90;
 /// How many slots it has.
 const SLOTS: usize = 25;
+
+/// A synthetic idle routine for slot 21. Running the sleep instruction
+/// through the CPU preserves its event register, interrupt arbitration,
+/// sleep outputs and snapshot state. No host-side wait loop is needed.
+/// The sensor model has no transient analog state to switch or restore.
+const IDLE_AT: usize = 0x6f00;
+const IDLE: &[u16] = &[
+    0xb5f0, // push {r4-r7,lr}
+    0xf3ef, 0x8710, 0xb672, // mrs r7,PRIMASK; cpsid i
+    0x4815, 0x6944, // r0 = CLK; r4 = CLK_PARK
+    0x0561, 0xd422, // return if parked (bit 10)
+    0x4914, 0x688a, // r1 = IART; r2 = IART_CTRL
+    0x07d2, 0xd01e, // return if the receiver is stopped
+    0x6805, 0x6a06, // save CLK_CTRL and JSCR_CTRL in r5 and r6
+    0x2240, 0x4322, 0x6142, // park NESCRYPT
+    0x2200, 0x6202, // JSCR_CTRL = 0
+    0xbf40, 0xbf20, // sev; wfe: consume a stale event before checking input
+    0x690a, 0x2340, 0x421a, 0xd0fb, // wait for IART_STAT.NO_TX
+    0x23bd, 0x421a, 0xd10b, // skip sleep on RX_FULL or a receive error
+    0x6a8a, 0x2a00, 0xd108, // or any data in the RAM buffer
+    0x2205, 0x6002, // CLK_CTRL = 25% profile
+    0x4909, 0x680a, // r1 = SCR; r2 = saved SCR
+    0x2304, 0x4313, 0x600b, // SCR |= SLEEPDEEP
+    0xbf20, 0x600a, // wfe; restore SCR
+    0x6005, 0x6206, 0x6144, // restore CLK_CTRL, JSCR_CTRL, CLK_PARK
+    0xf387, 0x8810, // msr PRIMASK,r7
+    0x2000, 0xbdf0, 0, // movs r0,#0; pop {r4-r7,pc}; align
+    0x5580, 0x4000, // CLK
+    0x2500, 0x4000, // IART
+    0xed10, 0xe000, // SCR
+];
 
 /// The 28 KiB area for a board seeded with `seed`.
 #[must_use]
@@ -46,6 +76,12 @@ pub fn build(seed: u64) -> Vec<u8> {
         let at = TABLE_AT + 4 * slot;
         area[at..at + 2].copy_from_slice(&super::core::SPIN.to_le_bytes());
         area[at + 2..at + 4].copy_from_slice(&0x46c0u16.to_le_bytes());
+    }
+    let slot = TABLE_AT + 4 * 21;
+    let branch = 0xe000u16 | ((IDLE_AT - slot - 4) / 2) as u16;
+    area[slot..slot + 2].copy_from_slice(&branch.to_le_bytes());
+    for (dst, op) in area[IDLE_AT..].as_chunks_mut::<2>().0.iter_mut().zip(IDLE) {
+        dst.copy_from_slice(&op.to_le_bytes());
     }
     area
 }

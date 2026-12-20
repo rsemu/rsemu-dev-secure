@@ -11,7 +11,8 @@
 //!   (`docs/platforms/st31h320.md`, "Vendor services") — when the board
 //!   has no image of the system area ([`sysarea`](super::sysarea)).
 //!
-//! Each stand-in holds `b .; nop`. The wrapped `cpu.arm.v7m` core calls
+//! Except for the idle hook, the entries hold `b .; nop`.
+//! The wrapped `cpu.arm.v7m` core calls
 //! back after executing the branch at one of these addresses, charging
 //! its fetch and branch cycles. The service runs here in Rust against the
 //! core's registers and the machine's bus. Execution continues in the same
@@ -152,8 +153,7 @@ impl Core {
             return;
         }
         // The core just executed B . Check the whole stand-in.
-        // The hidden ROM rejects ordinary
-        // data reads, and a debug read adds no flash wait state.
+        // A debug read can see the hidden ROM and adds no flash wait.
         let here = self
             .inner
             .space()

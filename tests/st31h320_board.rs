@@ -357,3 +357,45 @@ fn accelerator_completion_wakes_the_core_after_busy_is_observed() {
         }
     }
 }
+
+#[test]
+fn idle_service_sleeps_until_io_and_leaves_unread_input_alone() {
+    use rsemu_core::host::chardev::CharDevice;
+
+    for pending in [false, true] {
+        let mut code = Vec::new();
+        // Unpark, select single-byte reception, set JSCR and optionally
+        // wait for an incoming character before calling the idle hook.
+        for (address, value) in [(0x4000_5594u32, 0u8), (0x4000_55a0, 3), (0x4000_2508, 1)] {
+            code.extend([1, 0x4c, value, 0x25, 0x25, 0x60, 1, 0xe0]);
+            code.extend(address.to_le_bytes());
+        }
+        if pending {
+            // r4 = IART_CTRL. Poll IART_STAT.RX_FULL.
+            for op in [0x68a5u16, 0x07ed, 0xd5fc, 0xbf00] {
+                code.extend(op.to_le_bytes());
+            }
+        }
+        code.extend(service_probe(&[(21, [0; 3]), (22, [0; 3])]));
+        let (mut m, reader) = board_with(&code);
+        m.step_until(GlobalTime::from_nanos(50_000)).unwrap();
+        m.step_until(GlobalTime::from_nanos(100_000)).unwrap();
+        assert_eq!(word(&m, 0x2000_1004), 0);
+        if !pending {
+            assert_eq!(word(&m, 0x4000_5580), 5, "sleep clock profile");
+            assert_eq!(word(&m, 0x4000_5594), 1 << 6);
+            assert_eq!(word(&m, 0x4000_55a0), 0);
+        }
+        let saved = m.save().unwrap();
+        m.load(&saved).unwrap();
+        reader.write(&[0x5a]);
+        m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
+        assert_eq!(word(&m, 0x2000_1000), 0);
+        assert_eq!(word(&m, 0x2000_1004), 112, "returned from idle");
+        assert_eq!(word(&m, 0x4000_5580), 0x1f);
+        assert_eq!(word(&m, 0x4000_5594), 0);
+        assert_eq!(word(&m, 0x4000_55a0), 3);
+        assert_eq!(word(&m, 0x4000_2510) & 1, 1, "RX_FULL remains set");
+        assert_eq!(word(&m, 0x4000_251c), 0x5a);
+    }
+}
