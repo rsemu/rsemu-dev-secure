@@ -478,6 +478,12 @@ fn flash_services_wait_for_completion_and_resume_across_snapshots() {
 
 #[test]
 fn a_direct_flash_command_uses_the_selected_clock_and_releases_a_wait_slot() {
+    for slot in [17, 18, 19] {
+        check_clocked_flash_wait(slot);
+    }
+}
+
+fn check_clocked_flash_wait(slot: u32) {
     const FCTL: u32 = 0x4000_2400;
     const DEST: u32 = 0x0010_0800;
     // Wait until the host's store has cleared FSTAT.READY. Then
@@ -493,7 +499,7 @@ fn a_direct_flash_command_uses_the_selected_clock_and_releases_a_wait_slot() {
         code.extend(op.to_le_bytes());
     }
     code.extend((FCTL + 4).to_le_bytes());
-    code.extend(service_probe(&[(17, [0x40, 0, 0]), (22, [0; 3])]));
+    code.extend(service_probe(&[(slot, [0x40, 0, 0]), (22, [0; 3])]));
     let (mut m, _) = board_with(&code);
     m.step_until(GlobalTime::from_nanos(5_000)).unwrap();
     set_word(&m, 0x4000_5580, 0x100); // switch to the 7.5 MHz external clock
@@ -505,10 +511,14 @@ fn a_direct_flash_command_uses_the_selected_clock_and_releases_a_wait_slot() {
     m.step_until(GlobalTime::from_nanos(49_000)).unwrap();
     assert_eq!(word(&m, FCTL + 4), 1);
     assert_eq!(word(&m, 0x2000_1004), 0);
+    let busy = m.save().unwrap();
     m.step_until(GlobalTime::from_nanos(51_000)).unwrap();
     assert_eq!(word(&m, FCTL + 4), 0x41);
     m.step_until(GlobalTime::from_nanos(70_000)).unwrap();
     assert_eq!(word(&m, 0x2000_1004), 112);
+    m.load(&busy).unwrap();
+    m.step_until(GlobalTime::from_nanos(70_000)).unwrap();
+    assert_eq!(word(&m, 0x2000_1004), 112, "slot {slot} after restore");
 }
 
 #[test]
@@ -895,4 +905,22 @@ fn sysinfo_pulls_share_the_io0_net_with_the_card_output() {
     set_word(&m, PARK, 0);
     assert_eq!(word(&m, PAD), 0x21);
     assert_eq!(word(&m, IO) & 1, 1);
+}
+
+#[test]
+fn slot_18_sleeps_until_a_matching_flash_status_even_across_restore() {
+    let mut m = services(&[(18, [0x20, 0, 0]), (22, [0; 3])]);
+    let parked = |m: &Machine| m.device("se.cpu").unwrap().device().run_parked().is_some();
+    assert!(parked(&m), "the status wait should have executed WFE");
+    assert_eq!(word(&m, 0x2000_1004), 0);
+    let before = m.save().unwrap();
+    for _ in 0..2 {
+        m.run_quantum().unwrap();
+        assert!(parked(&m));
+        assert_eq!(word(&m, 0x2000_1004), 0);
+        set_word(&m, 0x4000_2410, 0x20); // scan done
+        m.run_quantum().unwrap();
+        assert_eq!(word(&m, 0x2000_1004), 112);
+        m.load(&before).unwrap();
+    }
 }

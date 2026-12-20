@@ -21,7 +21,7 @@
 //! controller in the stand-in system area. A registered delay callback
 //! runs through a guest BLX, preserving the wait across interrupts.
 //!
-//! An unmatched status wait without a callback stays at its branch until a later
+//! Slot 18 sleeps in WFE. Other unmatched waits without a callback stay until a later
 //! budget. Interrupts can still preempt the wait. Other instructions at
 //! the entry points execute normally, including a board's own service table.
 //!
@@ -96,6 +96,7 @@ pub const SLOT_COUNT: u32 = 25;
 
 const SYS: u32 = 0x0080_0000;
 const LOAD_CALLBACK: u32 = SYS + sysarea::LOAD_CALLBACK_AT as u32;
+const FLASH_EVENT: u32 = SYS + sysarea::FLASH_EVENT_AT as u32;
 const FCTL: u64 = 0x4000_2400;
 const FAUX: u64 = 0x4000_1400;
 const FLASH_START: u32 = 0x0010_0000;
@@ -208,7 +209,9 @@ impl Core {
         let r = |n: u8| self.inner.reg(n);
         let slot = (pc - SLOTS) / 4;
         let Some(status) = self.os_service(slot, [r(0), r(1), r(2)]) else {
-            if slot == 19
+            if slot == 18 {
+                self.inner.set_pc(FLASH_EVENT);
+            } else if slot == 19
                 && self.delay_callback().is_some()
                 && self.flash_status() == services::BUSY
             {
@@ -227,6 +230,20 @@ impl Core {
         }
         self.inner.set_reg(0, status);
         self.inner.set_pc(self.inner.reg(14) & !1);
+    }
+
+    // A completion is a wake source only inside the synthetic wait. The
+    // PC after WFE and r0 are already part of the CPU snapshot. Sample
+    // FSTAT without advancing the controller from a scheduler query.
+    fn flash_event_pending(&self) -> bool {
+        self.synthetic_table
+            && self.inner.is_asleep()
+            && self.inner.pc() == FLASH_EVENT + 2
+            && self
+                .inner
+                .space()
+                .and_then(|space| space.read(FCTL + 4, Width::U32, MemAttrs::DEBUG).ok())
+                .is_some_and(|status| status as u32 & self.inner.reg(0) != 0)
     }
 
     fn reset_service(&self) {
@@ -387,10 +404,14 @@ impl Device for Core {
     }
 
     fn run_parked(&self) -> Option<u64> {
-        self.inner.run_parked()
+        let ticks = self.inner.run_parked()?;
+        (!self.flash_event_pending()).then_some(ticks)
     }
 
     fn run(&self, budget: Budget) -> Consumed {
+        if self.flash_event_pending() {
+            self.inner.signal_event();
+        }
         Consumed::new(self.inner.run_budget_with_self_branch(
             budget.ticks,
             Self::service_entry,

@@ -74,6 +74,15 @@ const FLASH_WAIT: &[u16] = &[
     0x0288, 0, // error mask
 ];
 
+/// The event wait retains the status mask in r0. On any wake, branch
+/// back to slot 18 to retest it, including after an unrelated interrupt.
+pub(super) const FLASH_EVENT_AT: usize = 0x6fa0;
+const RETRY_18: isize = TABLE_AT as isize + 4 * 18 - (FLASH_EVENT_AT as isize + 6);
+const FLASH_EVENT: &[u16] = &[
+    0xbf20,                                   // wfe
+    0xe000 | ((RETRY_18 / 2) as u16 & 0x7ff), // b slot18
+];
+
 /// Two entries share a stack frame. A program or erase waits for READY
 /// and returns the error bits. Slot 19 calls once and retries its mask.
 /// Keep FLASH_WAIT intact for calls without a callback and for snapshots
@@ -131,6 +140,7 @@ pub fn build(seed: u64) -> Vec<u8> {
     for (at, code) in [
         (IDLE_AT, IDLE),
         (FLASH_WAIT_AT, FLASH_WAIT),
+        (FLASH_EVENT_AT, FLASH_EVENT),
         (FLASH_DELAY_AT, FLASH_DELAY),
     ] {
         for (dst, op) in area[at..].as_chunks_mut::<2>().0.iter_mut().zip(code) {
