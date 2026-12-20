@@ -75,9 +75,10 @@
 //! the edge is held until then). A flag already up when its enable is set
 //! raises nothing, except `TX_RDY`, which raises at once (as the notes say).
 //!
-//! **Wake-up.** Every start bit the receiver sees pulses `wake`, which a board
-//! wires to the core's `rxev` (and to `st31.stby`), so a `WFE` — standby —
-//! ends when a character starts arriving, as on silicon.
+//! **Wake-up.** Every start bit pulses `wake`. The standby block forwards it
+//! to the core's `rxev` when permitted. A separate `rx-active` output holds
+//! the wake status during reception, including the wait for the first byte
+//! of a RAM buffer (see `docs/platforms/st31h320.md`, "Power, reset and standby").
 //!
 //! Nothing is transmitted while `RUN` is clear: IO0 is then not the IART's.
 //! A transmission (buffered or single-byte) stops the CWT counter, and a
@@ -228,6 +229,17 @@ impl State {
         self.ctrl & ctrl::RAM_BUFFER != 0
     }
 
+    /// The single-byte receiver is busy only during the character. A RAM
+    /// reception spans the whole armed interval, including gaps between bytes.
+    fn receiving(&self) -> bool {
+        self.running()
+            && if self.buffered() {
+                self.rx_index < self.rx_size
+            } else {
+                self.rx_frame.is_some()
+            }
+    }
+
     /// Clock cycles per ETU.
     fn etu(&self) -> u64 {
         let base = u64::from(self.baud.max(8));
@@ -306,6 +318,7 @@ struct Regs {
     io_en_wired: AtomicBool,
     irq: Mutex<Option<WireSource>>,
     wake: Mutex<Option<WireSource>>,
+    rx_active: Mutex<Option<WireSource>>,
 }
 
 impl fmt::Debug for Regs {
@@ -444,22 +457,33 @@ impl Regs {
         self.lazy.publish(st.tick, st.next_event());
     }
 
+    fn drive_rx_active(&self, receiving: bool) {
+        let src = self.rx_active.lock().clone();
+        if let Some(src) = src {
+            src.set(Level::from_bool(receiving));
+        }
+    }
+
     /// `IRQ_EN` "enables an IRQ on the rising edge of the flag": a flag that
     /// rises while enabled latches the interrupt, and the handler's read of
     /// `IART_STAT` acknowledges it (rsemu's NVIC inputs are levels, so the
     /// edge is held until then). A flag already up when its enable is set
     /// raises nothing — except `TX_RDY`, which the notes say raises at once.
     fn drive_irq(&self) {
-        let level = {
+        let (level, wake, receiving) = {
             let mut st = self.state.lock();
             let now = st.stat() & st.irq_en;
             if now & !st.seen != 0 {
                 st.irq_latch = true;
             }
             st.seen = now;
-            (st.irq_latch, ::core::mem::take(&mut st.wake))
+            (
+                st.irq_latch,
+                ::core::mem::take(&mut st.wake),
+                st.receiving(),
+            )
         };
-        let (level, wake) = level;
+        self.drive_rx_active(receiving);
         if wake {
             let src = self.wake.lock().clone();
             if let Some(src) = src {
@@ -699,6 +723,7 @@ impl Iart {
             io_en_wired: AtomicBool::new(false),
             irq: Mutex::with_rank(LockRank::WIRE, None),
             wake: Mutex::with_rank(LockRank::WIRE, None),
+            rx_active: Mutex::with_rank(LockRank::WIRE, None),
         });
         let region = Arc::new(Region::io(
             "iart",
@@ -842,6 +867,10 @@ impl Device for Iart {
         let mut live = self.regs.state.lock();
         *live = st;
         self.regs.publish(&live);
+        let receiving = live.receiving();
+        drop(live);
+        // Reconstruct the level without replaying a start bit.
+        self.regs.drive_rx_active(receiving);
         Ok(())
     }
 
@@ -862,12 +891,19 @@ impl Device for Iart {
             *self.regs.wake.lock() = Some(source);
             return Ok(());
         }
+        if port == "rx-active" {
+            *self.regs.rx_active.lock() = Some(source);
+            return Ok(());
+        }
         common::ok_or_unknown(self.regs.common.connect(port, &source), port, CLASS_NAME)
     }
 
     fn announce(&self, port: &str) {
         if port == "irq" {
             self.regs.drive_irq();
+        } else if port == "rx-active" {
+            let receiving = self.regs.state.lock().receiving();
+            self.regs.drive_rx_active(receiving);
         }
     }
 
@@ -977,6 +1013,7 @@ pub fn schema() -> ClassSchema {
             .region("ram")
             .port("irq", PortDir::Out)
             .port("wake", PortDir::Out)
+            .port("rx-active", PortDir::Out)
             .port("io-en", PortDir::In),
         true,
     )

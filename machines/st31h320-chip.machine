@@ -131,13 +131,16 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
   wire nescrypt.event -> cpu.rxev
 
   # Standby (docs/platforms/st31h320.md, "Power, reset and standby"): WFE with SLEEPDEEP
-  # stops every clock, and a character starting on IO wakes the chip.
+  # stops every clock. The standby block applies the wake mask to the IART
+  # start-bit pulse. An armed receiver only holds the status bit.
   wire cpu.sleepdeep -> tim1.standby
   wire cpu.sleepdeep -> tim2.standby
   wire cpu.sleepdeep -> tim3.standby
   wire cpu.sleepdeep -> wdt.standby
-  wire iart.wake     -> cpu.rxev
+  wire cpu.sleepdeep -> stby.standby
+  wire iart.rx-active -> stby.iart-rx-active
   wire iart.wake     -> stby.iart-wake
+  wire stby.wake     -> cpu.rxev
 
   # -------------------------------------------------------------------
   # Resets: sec is the controller

@@ -51,13 +51,12 @@
 //!
 //! # `st31.stby` — standby control (`0x4000_2780`)
 //!
-//! `STBY_STAT` (`[2]` IART wake-up, rc) and `STBY_WKUP_SOURCE_EN` (reset
-//! `0x100`). `iart-wake` (the IART's start-bit pulse) sets `IART_WAKEUP` while
-//! `WKUP_IART_EN` is set. Standby itself is the core's sleep (WFE with
-//! `SLEEPDEEP`), with the timers and watchdog frozen by the core's
-//! `sleepdeep` output and the IART's start bit as the wake event; the
-//! notes' "held at 1 while a RAM-buffer reception is armed" is not modelled
-//! (the flag is set by the edge and cleared by software).
+//! With `WKUP_IART_EN` set, `iart-wake` latches each start bit in
+//! `STBY_STAT.IART_WAKEUP` and `iart-rx-active` holds the bit high during
+//! reception. Writing zero clears the latch only once the hold ends.
+//! The core's `sleepdeep` output tells the block when to apply the standby
+//! wake mask. An ordinary WFE still sees every start bit via `wake`.
+//! See `docs/platforms/st31h320.md`, "Power, reset and standby".
 //!
 //! # `st31.cs` — code/data signature unit (`0x3000_0000`)
 //!
@@ -83,7 +82,7 @@ use rsemu_core::machine::validate::{ClassSchema, PortDir};
 use rsemu_core::props::Props;
 use rsemu_core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
 use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
 use rsemu_core::value::{Endian, Width};
 use rsemu_core::wire::{Level, WireId, WireSource};
 
@@ -208,6 +207,9 @@ pub static SYSINFO: Layout = Layout {
     gated: false,
 };
 
+const IART_WAKEUP: u32 = 1 << 2;
+const WKUP_IART_EN: u32 = 1 << 8;
+
 /// `st31.stby`.
 pub static STBY: Layout = Layout {
     class: "st31.stby",
@@ -215,10 +217,10 @@ pub static STBY: Layout = Layout {
     bytes: 0x08,
     regs: &[
         Spec {
-            rc: 0x4,
+            rc: IART_WAKEUP,
             ..reg(0x00, 0, 0)
         },
-        reg(0x04, 0x100, 0x7110),
+        reg(0x04, WKUP_IART_EN, 0x7110),
     ],
     park: None,
     gated: false,
@@ -265,6 +267,11 @@ struct Regs {
     common: Arc<Common>,
     values: Mutex<Vec<u32>>,
     parks: Mutex<Vec<(u32, WireSource)>>,
+    /// Input levels are restored by their drivers. Only real start bits
+    /// are latched in the saved STBY_STAT register.
+    iart_rx_active: AtomicBool,
+    standby: AtomicBool,
+    wake: Mutex<Option<WireSource>>,
 }
 
 impl fmt::Debug for Regs {
@@ -276,6 +283,43 @@ impl fmt::Debug for Regs {
 }
 
 impl Regs {
+    /// Arming alone holds the status bit until the receiver is disarmed.
+    /// Only a start bit latches an event that survives disarming.
+    fn held(&self, values: &[u32], i: usize) -> u32 {
+        if self.layout.class == STBY.class
+            && i == 0
+            && values[1] & WKUP_IART_EN != 0
+            && self.iart_rx_active.load(Ordering::Acquire)
+        {
+            IART_WAKEUP
+        } else {
+            0
+        }
+    }
+
+    fn value(&self, i: usize) -> u32 {
+        let values = self.values.lock();
+        values[i] | self.held(&values, i)
+    }
+
+    fn iart_start(&self) {
+        let enabled = {
+            let mut values = self.values.lock();
+            let enabled = values[1] & WKUP_IART_EN != 0;
+            if enabled {
+                values[0] |= IART_WAKEUP;
+            }
+            enabled
+        };
+        // Only the edge reaches RXEV. The level can be high before WFE.
+        if enabled || !self.standby.load(Ordering::Acquire) {
+            let wake = self.wake.lock().clone();
+            if let Some(wake) = wake {
+                wake.pulse(Level::High);
+            }
+        }
+    }
+
     fn index(&self, offset: u64) -> Option<usize> {
         self.layout.regs.iter().position(|s| s.offset == offset)
     }
@@ -320,7 +364,7 @@ impl MemOps for Regs {
         let spec = self.layout.regs[i];
         let v = match spec.special {
             Special::CsDisable => 0,
-            _ => self.values.lock()[i] | spec.ones,
+            _ => self.value(i) | spec.ones,
         };
         common::put(dst, v);
         Ok(())
@@ -357,7 +401,7 @@ impl MemOps for Regs {
                 _ => {
                     let old = values[i];
                     let mut new = (old & !spec.rw) | (value & spec.rw);
-                    new &= !(spec.rc & !value);
+                    new &= !(spec.rc & !value & !self.held(&values, i));
                     new |= spec.rs & value;
                     values[i] = new;
                 }
@@ -393,6 +437,9 @@ impl RegFile {
                 layout.regs.iter().map(|s| s.reset).collect(),
             ),
             parks: Mutex::with_rank(LockRank::WIRE, Vec::new()),
+            iart_rx_active: AtomicBool::new(false),
+            standby: AtomicBool::new(false),
+            wake: Mutex::with_rank(LockRank::WIRE, None),
         });
         let region = Arc::new(Region::io(
             layout.name,
@@ -410,7 +457,7 @@ impl RegFile {
     /// A register's value.
     #[must_use]
     pub fn value(&self, offset: u64) -> Option<u32> {
-        self.regs.index(offset).map(|i| self.regs.values.lock()[i])
+        self.regs.index(offset).map(|i| self.regs.value(i))
     }
 
     fn class_of(layout: &'static Layout) -> &'static DeviceClass {
@@ -459,6 +506,10 @@ impl Device for RegFile {
     }
 
     fn connect(&self, port: &str, source: WireSource) -> Result<()> {
+        if self.regs.layout.class == STBY.class && port == "wake" {
+            *self.regs.wake.lock() = Some(source);
+            return Ok(());
+        }
         if self.regs.layout.park.is_some()
             && let Some(bit) = port
                 .strip_prefix("park")
@@ -485,18 +536,25 @@ impl Device for RegFile {
         if port == common::PARK && !self.regs.layout.gated {
             return None;
         }
-        if port == "iart-wake" && self.regs.layout.class == STBY.class {
-            // A start bit on IO with WKUP_IART_EN set: STBY_STAT.IART_WAKEUP.
+        if self.regs.layout.class == STBY.class
+            && matches!(port, "iart-wake" | "iart-rx-active" | "standby")
+        {
+            let start = port == "iart-wake";
+            let standby = port == "standby";
             let weak = Arc::downgrade(&self.regs);
             return Some(self.regs.common.input(
                 sources,
                 rsemu_core::wire::Resolve::Or,
                 Arc::new(move |high| {
-                    if high && let Some(regs) = weak.upgrade() {
-                        let mut v = regs.values.lock();
-                        if v[1] & 0x100 != 0 {
-                            v[0] |= 0x4;
+                    let Some(regs) = weak.upgrade() else { return };
+                    if start {
+                        if high {
+                            regs.iart_start();
                         }
+                    } else if standby {
+                        regs.standby.store(high, Ordering::Release);
+                    } else {
+                        regs.iart_rx_active.store(high, Ordering::Release);
                     }
                 }),
             ));
@@ -593,7 +651,11 @@ pub fn schemas() -> Vec<ClassSchema> {
         .map(|(_, layout)| {
             let mut s = ClassSchema::new(layout.class).region("").region("regs");
             if layout.class == STBY.class {
-                s = s.port("iart-wake", PortDir::In);
+                s = s
+                    .port("iart-wake", PortDir::In)
+                    .port("iart-rx-active", PortDir::In)
+                    .port("standby", PortDir::In)
+                    .port("wake", PortDir::Out);
             }
             if layout.park.is_some() {
                 for name in PARK_PORTS {

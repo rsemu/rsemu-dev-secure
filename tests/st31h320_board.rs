@@ -431,3 +431,130 @@ fn programming_user_otp_clears_bits_and_an_erase_raises_the_protection_event() {
     assert_eq!(word(&m, 0x0010_0040), 0x1234_0000);
     assert_ne!(word(&m, 0x4000_218c) & (1 << 4), 0);
 }
+
+const IART_CTRL: u32 = 0x4000_2508;
+const IART_STAT: u32 = 0x4000_2510;
+const IART_RX_SIZE: u32 = 0x4000_2524;
+const IART_RX_INDEX: u32 = 0x4000_2528;
+const STBY_STAT: u32 = 0x4000_2780;
+const STBY_WKUP_SOURCE_EN: u32 = 0x4000_2784;
+
+fn set_word(m: &Machine, address: u32, value: u32) {
+    m.space("se.mem")
+        .unwrap()
+        .write(
+            u64::from(address),
+            Width::U32,
+            u64::from(value),
+            MemAttrs::DEFAULT,
+        )
+        .unwrap();
+}
+
+#[test]
+fn iart_wakeup_is_held_by_an_empty_armed_buffer_and_restored_without_an_event() {
+    use rsemu_core::host::chardev::CharDevice;
+    let (mut m, reader) = board_with(&STANDBY);
+    m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
+    assert_eq!(word(&m, IART_RX_INDEX), 0);
+    assert_eq!(word(&m, STBY_STAT), 4, "no start bit yet");
+    set_word(&m, STBY_STAT, 0);
+    assert_eq!(word(&m, STBY_STAT), 4);
+    let armed = m.save().unwrap();
+
+    set_word(&m, STBY_WKUP_SOURCE_EN, 0);
+    assert_eq!(word(&m, STBY_STAT), 0);
+    set_word(&m, STBY_WKUP_SOURCE_EN, 0x100);
+    assert_eq!(word(&m, STBY_STAT), 4);
+    set_word(&m, IART_RX_SIZE, 0);
+    assert_eq!(word(&m, STBY_STAT), 0);
+    set_word(&m, IART_RX_SIZE, 1);
+    assert_eq!(word(&m, STBY_STAT), 4);
+    set_word(&m, IART_CTRL, 4); // clear RUN
+    assert_eq!(word(&m, STBY_STAT), 0, "arming alone did not latch an edge");
+    m.load(&armed).unwrap();
+    assert_eq!(word(&m, STBY_STAT), 4, "live hold restored from IART");
+    m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
+    assert_eq!(word(&m, 0x2000_1004), 0, "arming or restoring woke the CPU");
+
+    set_word(&m, IART_RX_SIZE, 2);
+    reader.write(&[0x5a]);
+    m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
+    assert_eq!(word(&m, IART_RX_INDEX), 1);
+    set_word(&m, STBY_STAT, 0);
+    assert_eq!(word(&m, STBY_STAT), 4, "held between two characters");
+    set_word(&m, IART_RX_SIZE, 1);
+    set_word(&m, STBY_STAT, 0);
+    assert_eq!(word(&m, STBY_STAT), 0, "released at RX_INDEX == RX_SIZE");
+}
+
+#[test]
+fn iart_wakeup_holds_a_latched_start_through_the_last_character() {
+    use rsemu_core::host::chardev::CharDevice;
+    for buffered in [false, true] {
+        let (mut m, reader) = board_with(&STANDBY);
+        m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
+        if !buffered {
+            set_word(&m, IART_CTRL, 0);
+            set_word(&m, IART_CTRL, 1);
+            assert_eq!(word(&m, STBY_STAT), 0, "idle in single-byte mode");
+        }
+        reader.write(&[0x5a]);
+        // A guest read samples the start bit without advancing to the end.
+        m.space("se.mem")
+            .unwrap()
+            .read(u64::from(IART_STAT), Width::U32, MemAttrs::DEFAULT)
+            .unwrap();
+        assert_eq!(word(&m, STBY_STAT), 4);
+        set_word(&m, STBY_STAT, 0);
+        assert_eq!(word(&m, STBY_STAT), 4, "still receiving");
+        let receiving = m.save().unwrap();
+        for _ in 0..2 {
+            m.run_for(GlobalTime::from_nanos(1_000_000)).unwrap();
+            assert_eq!(word(&m, IART_STAT) & 1, 1, "RX_FULL");
+            assert_eq!(word(&m, STBY_STAT), 4, "start bit stays latched");
+            set_word(&m, STBY_STAT, 4);
+            assert_eq!(word(&m, STBY_STAT), 4, "write one leaves the flag");
+            set_word(&m, STBY_STAT, 0);
+            assert_eq!(word(&m, STBY_STAT), 0, "RX_FULL no longer holds the flag");
+            m.load(&receiving).unwrap();
+            set_word(&m, STBY_STAT, 0);
+            assert_eq!(word(&m, STBY_STAT), 4, "restored in-flight byte");
+        }
+    }
+}
+
+#[test]
+fn iart_wakeup_enable_masks_the_standby_event_but_not_ordinary_wfe() {
+    use rsemu_core::host::chardev::CharDevice;
+    for deep in [false, true] {
+        let mut probe = STANDBY;
+        if !deep {
+            // Same probe with SCR.SLEEPDEEP clear at both WFEs.
+            assert_eq!(&probe[58..62], &[4, 0x21, 0x11, 0x60]);
+            probe[58] = 0;
+        }
+        let (mut m, _) = board_with(&probe);
+        m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
+        set_word(&m, STBY_WKUP_SOURCE_EN, 0);
+        // Restore into a fresh board so no pre-existing wire levels mask
+        // a failure to announce the CPU's sleep state.
+        let asleep = m.save().unwrap();
+        let (mut m, reader) = board_with(&probe);
+        m.load(&asleep).unwrap();
+        reader.write(&[0x5a]);
+        m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
+        assert_eq!(word(&m, IART_RX_INDEX), 1);
+        assert_eq!(word(&m, STBY_STAT), 0);
+        if deep {
+            assert_eq!(word(&m, 0x2000_1004), 0, "standby stays asleep");
+            set_word(&m, STBY_WKUP_SOURCE_EN, 0x100);
+            set_word(&m, IART_RX_INDEX, 0);
+            assert_eq!(word(&m, STBY_STAT), 4, "buffer rearmed");
+            reader.write(&[0x6b]);
+            m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
+            assert_eq!(word(&m, 0x2000_100c), 0x6b);
+        }
+        assert_eq!(word(&m, 0x2000_1010), 0x5ca1_ab1e, "probe finished");
+    }
+}
