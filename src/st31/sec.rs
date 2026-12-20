@@ -839,7 +839,8 @@ impl Sec {
         ));
         Sec {
             ram_window: Arc::new(Region::io(
-                "sec.sram",
+                // Keep the region name from the direct RAM mapping for old snapshots.
+                "ram",
                 sram::SIZE,
                 Arc::new(sram::Window(Arc::clone(&regs))),
             )),

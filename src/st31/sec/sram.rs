@@ -6,7 +6,7 @@
 use super::{Regs, icr};
 use alloc::{boxed::Box, sync::Arc, vec};
 use rsemu_core::error::{BusError, Error, Result};
-use rsemu_core::space::{MemAttrs, MemOps, MemResult, RamStore};
+use rsemu_core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, RamStore};
 
 pub(super) const SIZE: u64 = 10 * 1024;
 const MAP_LEN: usize = SIZE as usize / 8;
@@ -52,6 +52,10 @@ impl Sram {
 pub(super) struct Window(pub(super) Arc<Regs>);
 
 impl MemOps for Window {
+    fn constraints(&self) -> AccessConstraints {
+        AccessConstraints::ANY
+    }
+
     fn read(&self, offset: u64, dst: &mut [u8], attrs: MemAttrs) -> MemResult {
         let invalid = {
             let guard = self.0.sram.lock();

@@ -71,7 +71,19 @@ fn the_nmi_reaction_keeps_initialized_bytes_and_validity() {
 #[test]
 fn prior_snapshots_keep_live_ram_until_the_next_chip_reset() {
     use rsemu_core::state::{StateReader, StateWriter};
-    let m = services(&[]);
+    // Before SEC covered SRAM, the ordinary ram region was mapped directly.
+    // The machine compares that shape before running any device migrations.
+    let chip = include_str!("../../machines/st31h320-chip.machine")
+        .replace(", sram = sram", "")
+        .replace("= sec.sram", "= sram");
+    let source = format!("{chip}\nmachine \"legacy\" {{ instance se = st31h320() }}");
+    let catalog = common::catalog();
+    let mut flash = vec![0xff; 0x100];
+    flash.extend(service_probe(&[]));
+    let options = catalog.build_options().with_media("st31-flash", flash);
+    let mut m = rsemu_core::machine::build("legacy.machine", &source, catalog.registry(), &options)
+        .unwrap();
+    m.run_quantum().unwrap();
     set_word(&m, RAM, 42);
     let save = m.save().unwrap();
     let input = StateReader::new(&save).unwrap();
@@ -81,7 +93,8 @@ fn prior_snapshots_keep_live_ram_until_the_next_chip_reset() {
         let (version, bytes) = if class == "st31.sec" {
             // v1 ended immediately before the length-prefixed validity map.
             assert_eq!(version, 2);
-            (1, &bytes[..bytes.len() - 8 - 10240 / 8])
+            assert!(bytes.ends_with(&0u64.to_le_bytes()));
+            (1, &bytes[..bytes.len() - 8])
         } else {
             (version, bytes)
         };
@@ -95,4 +108,23 @@ fn prior_snapshots_keep_live_ram_until_the_next_chip_reset() {
     set_word(&m, CTRL, word(&m, CTRL) | 1 << 8);
     read(&m, RAM, Width::U32);
     assert_ne!(word(&m, ICR) & PARITY, 0);
+}
+
+#[test]
+fn bulk_access_keeps_byte_granularity_for_parity() {
+    let m = services(&[]);
+    let space = m.space("se.mem").unwrap();
+    let data = [0x5a; 17];
+    let mut bytes = [0; 17];
+    let at = u64::from(RAM + 1);
+    space.write_bytes(at, &data, MemAttrs::DEBUG).unwrap();
+    space.read_bytes(at, &mut bytes, MemAttrs::DEFAULT).unwrap();
+    assert_eq!(bytes, data);
+    space
+        .read_bytes(at - 1, &mut bytes, MemAttrs::DEBUG)
+        .unwrap();
+    assert_eq!(bytes[0], 0);
+    assert_eq!(word(&m, ICR), 0);
+    read(&m, RAM, Width::U8);
+    assert_eq!(word(&m, ICR), PARITY);
 }
