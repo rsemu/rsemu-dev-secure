@@ -10,6 +10,11 @@ rsemu 0.0.29. For the history of this code before 0.1.0, see
 [rsemu's changelog](https://github.com/rsemu/rsemu/blob/master/CHANGELOG.md).
 
 ## [Unreleased]
+## [0.2.13](https://github.com/rsemu/rsemu-dev-secure/compare/v0.2.12...v0.2.13) - 2026-12-20
+
+### Added
+
+- *(st31)* apply CLK_CTRL to the CPU, timers and flash reads
 ## [0.2.12](https://github.com/rsemu/rsemu-dev-secure/compare/v0.2.11...v0.2.12) - 2026-12-20
 
 ### Added
