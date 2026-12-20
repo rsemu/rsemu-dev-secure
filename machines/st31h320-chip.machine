@@ -190,4 +190,8 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
   wire clkgen.park10 -> iart.park
   wire clkgen.park12 -> edes.park
   wire clkgen.park31 -> cs.park
+
+  # Each park input resolves the clock gate OR the set-only SYS_DIS_IP bit.
+  wire sysinfo.park6  -> nescrypt.park
+  wire sysinfo.park10 -> iart.park
 }

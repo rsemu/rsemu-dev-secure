@@ -558,3 +558,47 @@ fn iart_wakeup_enable_masks_the_standby_event_but_not_ordinary_wfe() {
         assert_eq!(word(&m, 0x2000_1010), 0x5ca1_ab1e, "probe finished");
     }
 }
+
+#[test]
+fn disabled_registers_stay_inaccessible_after_unparking_and_a_warm_reset() {
+    const DIS_IP: u32 = 0x4000_2880;
+    const PARK: u32 = 0x4000_5594;
+    for (bit, reg, other) in [(6, 0x4000_2300, IART_CTRL), (10, IART_CTRL, 0x4000_2300)] {
+        let mut m = services(&[]);
+        let readable = |m: &Machine, addr| {
+            m.space("se.mem")
+                .unwrap()
+                .read(u64::from(addr), Width::U32, MemAttrs::DEBUG)
+                .is_ok()
+        };
+        set_word(&m, PARK, 0);
+        assert!(readable(&m, reg));
+        let before = m.save().unwrap();
+        set_word(&m, DIS_IP, 1 << bit);
+        set_word(&m, DIS_IP, 0);
+        set_word(&m, PARK, 1 << bit);
+        set_word(&m, PARK, 0);
+        assert!(!readable(&m, reg));
+        assert!(readable(&m, other));
+        let after = m.save().unwrap();
+        m.load(&before).unwrap();
+        assert!(readable(&m, reg));
+        m.load(&after).unwrap();
+        assert!(!readable(&m, reg));
+
+        // Ordinary accesses signal ADDR_ERR and reset the chip. A warm
+        // reset restores CLK_PARK but keeps SYS_DIS_IP.
+        let mem = m.space("se.mem").unwrap();
+        assert_eq!(
+            mem.read(u64::from(reg), Width::U32, MemAttrs::DEFAULT)
+                .unwrap(),
+            0
+        );
+        assert_ne!(word(&m, 0x4000_218c) & 1, 0);
+        assert_eq!(word(&m, PARK), 0x8004_14d0);
+        assert_ne!(word(&m, DIS_IP) & (1 << bit), 0);
+        set_word(&m, PARK, 0);
+        assert!(!readable(&m, reg));
+        assert!(readable(&m, other));
+    }
+}

@@ -46,8 +46,9 @@
 //! | `0x0C` | `SYS_IART_PAD_CTRL` | `0x21` | |
 //! | `0x10` | `SYS_SPARE` | 0 | trim |
 //!
-//! The set-only bits are stored; disabling a block or shrinking flash
-//! through them is not modelled.
+//! The set-only DIS_NES (bit 6) and DIS_IART (bit 10) outputs join the
+//! corresponding CLK_PARK signals. A disabled register bank remains
+//! inaccessible across warm reset. SYS_MEM_SIZE does not resize flash.
 //!
 //! # `st31.stby` — standby control (`0x4000_2780`)
 //!
@@ -146,7 +147,7 @@ pub struct Layout {
     pub bytes: u64,
     /// The registers.
     pub regs: &'static [Spec],
-    /// The register whose bits drive `park{n}` outputs, if any.
+    /// The register whose bits gate peripherals via `park{n}` outputs, if any.
     pub park: Option<u64>,
     /// Whether the block has a `park` input.
     pub gated: bool,
@@ -203,7 +204,7 @@ pub static SYSINFO: Layout = Layout {
         reg(0x0c, 0x21, 0x23),
         reg(0x10, 0, u32::MAX),
     ],
-    park: None,
+    park: Some(0x00),
     gated: false,
 };
 
@@ -515,6 +516,7 @@ impl Device for RegFile {
                 .strip_prefix("park")
                 .and_then(|n| n.parse::<u32>().ok())
             && bit < 32
+            && (self.regs.layout.class != SYSINFO.class || matches!(bit, 6 | 10))
         {
             self.regs.parks.lock().push((bit, source));
             return Ok(());
@@ -657,7 +659,9 @@ pub fn schemas() -> Vec<ClassSchema> {
                     .port("standby", PortDir::In)
                     .port("wake", PortDir::Out);
             }
-            if layout.park.is_some() {
+            if layout.class == SYSINFO.class {
+                s = s.port("park6", PortDir::Out).port("park10", PortDir::Out);
+            } else if layout.park.is_some() {
                 for name in PARK_PORTS {
                     s = s.port(name, PortDir::Out);
                 }
