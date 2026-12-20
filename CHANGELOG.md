@@ -10,6 +10,11 @@ rsemu 0.0.29. For the history of this code before 0.1.0, see
 [rsemu's changelog](https://github.com/rsemu/rsemu/blob/master/CHANGELOG.md).
 
 ## [Unreleased]
+## [0.2.14](https://github.com/rsemu/rsemu-dev-secure/compare/v0.2.13...v0.2.14) - 2026-12-20
+
+### Added
+
+- *(st31)* clock IO0 contacts and retry T=0 characters on parity errors
 ## [0.2.13](https://github.com/rsemu/rsemu-dev-secure/compare/v0.2.12...v0.2.13) - 2026-12-20
 
 ### Added
