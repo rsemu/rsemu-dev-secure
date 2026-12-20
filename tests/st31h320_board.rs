@@ -792,3 +792,48 @@ fn clock_changes_move_the_cpu_and_cpu_timer_but_leave_clk_and_stable_running() {
     m.step_until(GlobalTime::from_nanos(60_000)).unwrap();
     check_domains(&m, 27_500_000);
 }
+
+#[test]
+fn sram_safe_state_counts_from_the_faulting_load_across_step_boundaries() {
+    const SEC_CTRL: u32 = 0x4000_2190;
+    const SEC_ICR: u32 = SEC_CTRL - 4;
+    const SAFE_STATE: u32 = 1 << 7;
+    const RAM_PAR_ERR: u32 = 1 << 11;
+    const BOOT_WORD: u32 = 0x2000_0070;
+
+    // Leave SEC untouched for 1,000 NOPs, then LDR from an unwritten
+    // word. The synthetic NMI handler spins until SEC holds the chip.
+    let mut code = 0xbf00u16.to_le_bytes().repeat(1000);
+    for value in [0x6801_4801u32, 0xbf00_e7fe, 0x2000_1000] {
+        code.extend(value.to_le_bytes());
+    }
+    let run = |split: bool| {
+        let (mut m, _) = board_with(&code);
+        set_word(&m, SEC_CTRL, SAFE_STATE);
+        if split {
+            m.step_until(GlobalTime::from_nanos(50_000)).unwrap();
+            m.scheduler().sync_every_lazy_device().unwrap();
+            assert_eq!(word(&m, SEC_ICR), 0);
+        }
+        // At 26.675 MHz, 8192 cycles take about 307 us. The load
+        // itself is about 75 us into the run, so reset is still pending.
+        m.step_until(GlobalTime::from_nanos(310_000)).unwrap();
+        m.scheduler().sync_every_lazy_device().unwrap();
+        assert_eq!(word(&m, SEC_ICR), RAM_PAR_ERR);
+        assert_eq!(word(&m, BOOT_WORD), 0xb5);
+        let sec = m.device("se.sec").unwrap();
+        let domain = sec.domain().unwrap();
+        let deadline = sec.device().next_event_tick().unwrap();
+        let at = |tick| m.clocks().global_time_of_tick(domain, tick).unwrap();
+        let before = at(deadline - 1);
+        let after = at(deadline + 1);
+        assert!(after < GlobalTime::from_nanos(385_000));
+        m.step_until(before).unwrap();
+        assert_eq!(word(&m, BOOT_WORD), 0xb5);
+        m.step_until(after).unwrap();
+        assert_eq!(word(&m, BOOT_WORD), 0);
+        assert_eq!(word(&m, SEC_ICR), RAM_PAR_ERR);
+        deadline
+    };
+    assert_eq!(run(false), run(true));
+}

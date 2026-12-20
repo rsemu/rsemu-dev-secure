@@ -66,9 +66,13 @@ impl MemOps for Window {
                 && (start..start + dst.len()).any(|i| ram.valid[i / 8] & (1 << (i % 8)) == 0)
         };
         if invalid {
-            // The alarm can reset this very memory. Drop the lock first.
+            // The alarm can reset this very memory. With the RAM lock
+            // released, date the reaction at the faulting access and
+            // tell the scheduler about any new safe-state deadline.
             dst.fill(0);
+            self.0.sync(attrs);
             self.0.event(icr::RAM_PAR_ERR);
+            self.0.lazy.settle(self.0.next_event_tick());
         }
         Ok(())
     }
