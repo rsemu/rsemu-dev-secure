@@ -379,15 +379,20 @@ impl Edes {
     pub fn new(props: &Props) -> Result<Edes> {
         let mut r = props.reader();
         let seed: u64 = r.or("seed", 1u64)?;
+        let generator = r.optional_link("clk-gen")?.map(|link| link.as_str().into());
         r.finish()?;
-        Ok(Edes::build(seed))
+        Ok(Edes::configured(seed, generator))
     }
 
     /// Build one directly.
     #[must_use]
     pub fn build(seed: u64) -> Edes {
+        Edes::configured(seed, None)
+    }
+
+    fn configured(seed: u64, generator: Option<alloc::string::String>) -> Edes {
         let regs = Arc::new(Regs {
-            clock: common::OperationClock::default(),
+            clock: common::OperationClock::accelerator(generator, 1 << 12),
             common: Arc::new(Common::new()),
             state: Mutex::with_rank(LockRank::DEVICE, State::default()),
             hidden: Mutex::with_rank(LockRank::LEAF, Edes::hidden_keys(seed, "")),
@@ -506,8 +511,7 @@ impl Device for Edes {
 
 impl Instance for Edes {
     fn bind(&self, ctx: &rsemu_core::machine::BindCtx<'_>) -> Result<()> {
-        self.regs.clock.set_clocked(ctx.domain().is_some());
-        Ok(())
+        self.regs.clock.bind(ctx)
     }
 }
 
@@ -516,12 +520,15 @@ pub static CLASS: DeviceClass = DeviceClass {
     name: CLASS_NAME,
     version: STATE_VERSION,
     summary: "ST31 EDES+ DES/3DES accelerator with key masking, CBC and two hidden keys",
-    properties: &[PropertySpec {
-        name: "seed",
-        kind: ValueKind::Uint,
-        required: false,
-        summary: "what the die's two hidden keys are derived from, with the instance path (default 1)",
-    }],
+    properties: &[
+        super::clocks::POWER_LINK,
+        PropertySpec {
+            name: "seed",
+            kind: ValueKind::Uint,
+            required: false,
+            summary: "what the die's two hidden keys are derived from, with the instance path (default 1)",
+        },
+    ],
     construct: |props| Ok(Box::new(Edes::new(props)?)),
 };
 
@@ -548,6 +555,7 @@ pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
 pub fn schema() -> ClassSchema {
     common::ports(
         ClassSchema::new(CLASS_NAME)
+            .prop(PropSchema::new("clk-gen", ValueKind::Link))
             .prop(PropSchema::new("seed", ValueKind::Uint))
             .region("")
             .region("regs")

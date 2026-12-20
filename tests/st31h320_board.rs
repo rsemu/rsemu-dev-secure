@@ -14,6 +14,8 @@ mod common;
 mod flash_delay;
 #[path = "st31h320/parity.rs"]
 mod parity;
+#[path = "st31h320/power_save.rs"]
+mod power_save;
 #[path = "st31h320/signature.rs"]
 mod signature;
 #[path = "st31h320/watchdog.rs"]

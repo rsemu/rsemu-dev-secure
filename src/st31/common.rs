@@ -408,15 +408,53 @@ pub(crate) fn assert_round_trip(
     );
 }
 
+/// A link from an accelerator's busy signal to CLK_PWR_SAVE.
+#[derive(Debug)]
+struct PowerSave {
+    generator: String,
+    mask: u32,
+    tree: Mutex<Option<Arc<super::clocks::Tree>>>,
+}
+
 /// A single operation in flight. Devices constructed without a clock keep
 /// synchronous completion. The machine supplies a clock at bind time.
 #[derive(Debug, Default)]
 pub(super) struct OperationClock {
     pub(super) lazy: Lazy,
     clocked: AtomicBool,
+    power: Option<PowerSave>,
 }
 
 impl OperationClock {
+    pub(super) fn accelerator(generator: Option<String>, mask: u32) -> Self {
+        Self {
+            power: generator.map(|generator| PowerSave {
+                generator,
+                mask,
+                tree: Mutex::with_rank(LockRank::LEAF, None),
+            }),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn bind(&self, ctx: &rsemu_core::machine::BindCtx<'_>) -> Result<()> {
+        self.set_clocked(ctx.domain().is_some());
+        if let Some(power) = &self.power {
+            let tree = ctx.export_as(&power.generator, rsemu_core::device::ExportId::CLOCK_TREE)?;
+            *power.tree.lock() = Some(tree);
+        }
+        Ok(())
+    }
+
+    fn signal_busy(&self, busy: bool) {
+        if let Some(power) = &self.power {
+            let tree = power.tree.lock().clone();
+            if let Some(tree) = tree {
+                tree.engine_busy(power.mask, busy);
+            }
+        }
+    }
+
     pub(super) fn set_clocked(&self, on: bool) {
         self.clocked.store(on, Ordering::Relaxed);
     }
@@ -442,11 +480,13 @@ impl OperationClock {
             return false;
         }
         self.lazy.publish(now, Some(end));
+        self.signal_busy(true);
         true
     }
 
     pub(super) fn cancel(&self) {
         self.lazy.publish(self.lazy.tick(), None);
+        self.signal_busy(false);
     }
 
     pub(super) fn advance(&self, tick: u64) -> bool {
@@ -454,6 +494,9 @@ impl OperationClock {
         let due = next.is_some_and(|end| end <= tick);
         self.lazy
             .publish(tick.max(self.lazy.tick()), if due { None } else { next });
+        if due {
+            self.signal_busy(false);
+        }
         due
     }
 
@@ -469,6 +512,7 @@ impl OperationClock {
             return Err(Error::State("invalid ST31 operation deadline".into()));
         }
         self.lazy.publish(tick, (end != u64::MAX).then_some(end));
+        self.signal_busy(self.busy());
         Ok(())
     }
 }

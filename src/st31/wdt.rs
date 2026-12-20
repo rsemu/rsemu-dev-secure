@@ -438,9 +438,15 @@ impl Device for Wdt {
         // chunk is read. A snapshot with no re-rated domains can omit
         // the entire ratings section.
         let clock = live.clock.clone();
+        let stable = live.config & CONFIG_CLK_STABLE != 0;
         drop(live);
         if let Some((tree, domain)) = clock {
             tree.select_watchdog(domain, false, true);
+            if stable {
+                // Rebuild the power-save gate before clock phases are
+                // loaded. A temporarily gated STABLE clock loses its phase.
+                tree.select_watchdog(domain, true, false);
+            }
         }
         Ok(())
     }

@@ -59,6 +59,7 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
   # hidden reset entry, the system-area service slots) serviced in Rust.
   object cpu "st31.core" {
     clock         = cpuclk
+    clk-gen       = clkgen
     space         = mem
     sys-image     = sys
     signature     = cs
@@ -80,8 +81,8 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
   object wdt      "st31.wdt"      { clock = cpuclk, clk-gen = clkgen }
   object crc      "st31.crc"      { }
   object nescrypt "st31.nescrypt" { }
-  object aes      "st31.aes"      { clock = cpuclk }
-  object edes     "st31.edes"     { seed = seed, clock = cpuclk }
+  object aes      "st31.aes"      { clock = cpuclk, clk-gen = clkgen }
+  object edes     "st31.edes"     { seed = seed, clock = cpuclk, clk-gen = clkgen }
   object iart     "st31.iart"     { clock = clk, link = link, side = side }
   object clkgen   "st31.clk"      { clk-cpu = cpuclk, cpu-hz = cpu-hz, ext-hz = ext-hz }
   object sysinfo  "st31.sysinfo"  { }

@@ -108,6 +108,7 @@ pub struct Core {
     driver: Mutex<Driver>,
     synthetic_table: bool,
     signature: Option<alloc::string::String>,
+    generator: Option<alloc::string::String>,
     security: Option<alloc::string::String>,
     alarms: Mutex<Option<Arc<AtomicU64>>>,
 }
@@ -124,6 +125,7 @@ impl Core {
         let mut arm = props.clone();
         arm.remove("sys-image");
         arm.remove("signature");
+        arm.remove("clk-gen");
         arm.remove("alarm-source");
         let synthetic_table = props
             .reader()
@@ -132,6 +134,10 @@ impl Core {
         Ok(Core {
             inner: Arc::new(ArmV7m::from_props(&arm)?),
             synthetic_table,
+            generator: props
+                .reader()
+                .optional_link("clk-gen")?
+                .map(|link| link.as_str().into()),
             security: props
                 .reader()
                 .optional_link("alarm-source")?
@@ -396,6 +402,11 @@ impl Device for Core {
 impl Instance for Core {
     fn bind(&self, ctx: &BindCtx<'_>) -> Result<()> {
         self.inner.bind(ctx)?;
+        if let (Some(name), Some(domain)) = (&self.generator, ctx.domain()) {
+            let tree = ctx
+                .export_as::<super::clocks::Tree>(name, rsemu_core::device::ExportId::CLOCK_TREE)?;
+            tree.bind_core(domain);
+        }
         if let Some(name) = &self.security {
             *self.alarms.lock() = Some(ctx.export_as::<AtomicU64>(name, super::sec::ALARMS)?);
         }
@@ -414,6 +425,7 @@ pub static CLASS: DeviceClass = DeviceClass {
     version: 2,
     summary: "ST31 SC000 core: cpu.arm.v7m with the stand-in vendor entry points serviced in Rust",
     properties: &[
+        super::clocks::POWER_LINK,
         PropertySpec {
             name: "alarm-source",
             kind: ValueKind::Link,
@@ -474,7 +486,8 @@ pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
 pub fn schema() -> ClassSchema {
     let mut s = rsemu_cpu_arm::v7m::schema();
     s.class = alloc::string::String::from(CLASS_NAME);
-    s.prop(PropSchema::new("sys-image", ValueKind::Media))
+    s.prop(PropSchema::new("clk-gen", ValueKind::Link))
+        .prop(PropSchema::new("sys-image", ValueKind::Media))
         .prop(PropSchema::new("signature", ValueKind::Link))
         .prop(PropSchema::new("alarm-source", ValueKind::Link))
 }

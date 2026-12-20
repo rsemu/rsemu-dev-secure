@@ -5,9 +5,18 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use rsemu_core::clock::{ClockControl, DomainId, Rational};
+use rsemu_core::device::PropertySpec;
+use rsemu_core::props::ValueKind;
 use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
 
 use super::nvm::ZERO_WAIT_HZ;
+
+pub(super) const POWER_LINK: PropertySpec = PropertySpec {
+    name: "clk-gen",
+    kind: ValueKind::Link,
+    required: false,
+    summary: "ST31 clock generator controlling accelerator power save",
+};
 
 const EXT_CLK_EN: u32 = 1 << 8;
 const MUL: u32 = 1 << 9;
@@ -22,18 +31,35 @@ struct Ratio(u64, u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
-    /// CPU or timer, using the timer's CLK_SEL encoding.
+    /// Shared rate for the core, accelerators and other peripherals.
+    CpuClock,
+    /// Timer source, using the timer's CLK_SEL encoding.
     Direct(u32),
     WatchdogCpu,
     WatchdogStable,
 }
 
+impl Source {
+    fn follows_core(self) -> bool {
+        matches!(self, Self::Direct(0) | Self::WatchdogCpu)
+    }
+}
+
 #[derive(Debug)]
 struct State {
+    core: Option<DomainId>,
+    power_save: u32,
+    busy: u32,
     ctrl: u32,
     domains: Vec<(DomainId, Source)>,
     control: Option<Arc<ClockControl>>,
     waits: Vec<Arc<AtomicBool>>,
+}
+
+impl State {
+    fn paused(&self) -> bool {
+        self.power_save & self.busy != 0
+    }
 }
 
 /// Bind-time links from a clock generator to the CPU, counters and flash.
@@ -52,6 +78,9 @@ impl Tree {
             state: Mutex::with_rank(
                 LockRank::LEAF,
                 State {
+                    core: None,
+                    power_save: 0,
+                    busy: 0,
                     ctrl: 0x1f,
                     domains: Vec::new(),
                     control: None,
@@ -78,6 +107,7 @@ impl Tree {
 
     fn relative_rate(&self, ctrl: u32, source: Source) -> Ratio {
         match source {
+            Source::CpuClock => self.ratio(ctrl, 0),
             Source::Direct(sel) => self.ratio(ctrl, sel),
             Source::WatchdogCpu => Ratio(1, 1),
             Source::WatchdogStable => {
@@ -138,10 +168,62 @@ impl Tree {
         };
         if let Some(control) = control {
             for (id, source) in domains {
-                if matches!(source, Source::Direct(0) | Source::WatchdogStable) {
+                if matches!(
+                    source,
+                    Source::CpuClock | Source::Direct(0) | Source::WatchdogStable
+                ) {
                     let Ratio(n, d) = self.relative_rate(ctrl, source);
                     control.request(id, n, d);
                 }
+            }
+        }
+    }
+
+    pub(super) fn bind_cpu_clock(&self, domain: DomainId) {
+        self.set_source(domain, Source::CpuClock, false);
+    }
+
+    pub(super) fn bind_core(&self, domain: DomainId) {
+        self.state.lock().core = Some(domain);
+    }
+
+    pub(super) fn power_save(&self, mask: u32, restoring: bool) {
+        self.update_gates(restoring, |state| state.power_save = mask);
+    }
+
+    pub(super) fn engine_busy(&self, mask: u32, busy: bool) {
+        self.update_gates(false, |state| {
+            if busy {
+                state.busy |= mask;
+            } else {
+                state.busy &= !mask;
+            }
+        });
+    }
+
+    // Keep the shared CPU clock running so the engines can finish. Stop
+    // only the core and the counters currently clocked with it. The gate
+    // is derived from the saved enable bits and operation deadlines.
+    fn update_gates(&self, restoring: bool, change: impl FnOnce(&mut State)) {
+        let (control, core, domains, pause) = {
+            let mut state = self.state.lock();
+            let was_paused = state.paused();
+            change(&mut state);
+            let pause = state.paused();
+            if !restoring && was_paused == pause {
+                return;
+            }
+            let Some(control) = state.control.clone() else {
+                return;
+            };
+            (control, state.core, state.domains.clone(), pause)
+        };
+        if let Some(core) = core {
+            control.request_gate(core, pause);
+        }
+        for (id, source) in domains {
+            if source != Source::CpuClock {
+                control.request_gate(id, pause && source.follows_core());
             }
         }
     }
@@ -160,21 +242,28 @@ impl Tree {
     }
 
     fn set_source(&self, domain: DomainId, source: Source, notify: bool) {
-        let (control, ctrl) = {
+        let (control, ctrl, paused) = {
             let mut state = self.state.lock();
             if let Some((_, sel)) = state.domains.iter_mut().find(|(id, _)| *id == domain) {
-                if *sel == source {
+                // The watchdog restores its selector before CLK_CTRL
+                // is known, then reapplies the relative STABLE rate.
+                if *sel == source && !(notify && source == Source::WatchdogStable) {
                     return;
                 }
                 *sel = source;
             } else {
                 state.domains.push((domain, source));
             }
-            (state.control.clone(), state.ctrl)
+            (state.control.clone(), state.ctrl, state.paused())
         };
-        if notify && let Some(control) = control {
-            let Ratio(n, d) = self.relative_rate(ctrl, source);
-            control.request(domain, n, d);
+        if let Some(control) = control {
+            if notify {
+                let Ratio(n, d) = self.relative_rate(ctrl, source);
+                control.request(domain, n, d);
+            }
+            if paused && source != Source::CpuClock {
+                control.request_gate(domain, source.follows_core());
+            }
         }
     }
 }

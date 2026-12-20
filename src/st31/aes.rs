@@ -44,8 +44,8 @@ use purecrypto::cipher::{Aes128, Aes192, Aes256, BlockCipher};
 use rsemu_core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
 use rsemu_core::error::{BusError, Result};
 use rsemu_core::machine::Instance;
-use rsemu_core::machine::validate::{ClassSchema, PortDir};
-use rsemu_core::props::Props;
+use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::props::{Props, ValueKind};
 use rsemu_core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
 use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
 use rsemu_core::sync::{LockRank, Mutex};
@@ -486,17 +486,23 @@ impl Aes {
     ///
     /// # Errors
     ///
-    /// An unknown property.
+    /// A property of the wrong kind, or an unknown one.
     pub fn new(props: &Props) -> Result<Aes> {
-        props.reader().finish()?;
-        Ok(Aes::build())
+        let mut r = props.reader();
+        let generator = r.optional_link("clk-gen")?.map(|link| link.as_str().into());
+        r.finish()?;
+        Ok(Aes::configured(generator))
     }
 
     /// Build one directly.
     #[must_use]
     pub fn build() -> Aes {
+        Aes::configured(None)
+    }
+
+    fn configured(generator: Option<alloc::string::String>) -> Aes {
         let regs = Arc::new(Regs {
-            clock: common::OperationClock::default(),
+            clock: common::OperationClock::accelerator(generator, 1 << 7),
             common: Arc::new(Common::new()),
             state: Mutex::with_rank(LockRank::DEVICE, State::default()),
             event: Mutex::with_rank(LockRank::WIRE, None),
@@ -601,8 +607,7 @@ impl Device for Aes {
 
 impl Instance for Aes {
     fn bind(&self, ctx: &rsemu_core::machine::BindCtx<'_>) -> Result<()> {
-        self.regs.clock.set_clocked(ctx.domain().is_some());
-        Ok(())
+        self.regs.clock.bind(ctx)
     }
 }
 
@@ -611,7 +616,7 @@ pub static CLASS: DeviceClass = DeviceClass {
     name: CLASS_NAME,
     version: STATE_VERSION,
     summary: "ST31 AES-128/192/256 accelerator with key masking, CBC and decryption-key derivation",
-    properties: &[],
+    properties: &[super::clocks::POWER_LINK],
     construct: |props| Ok(Box::new(Aes::new(props)?)),
 };
 
@@ -638,6 +643,7 @@ pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
 pub fn schema() -> ClassSchema {
     common::ports(
         ClassSchema::new(CLASS_NAME)
+            .prop(PropSchema::new("clk-gen", ValueKind::Link))
             .region("")
             .region("regs")
             .port("event", PortDir::Out),
