@@ -14,10 +14,10 @@
 //! | Offset | Register | Reset | |
 //! | --- | --- | --- | --- |
 //! | `0x00` | `CLK_CTRL` | `0x1F` | `MUL`, `EXT_CLK_EN`, `JIT_LEVEL`, `PERF_LEVEL` |
-//! | `0x04` | `NES_CLK_CTRL` | `0x111` | |
+//! | `0x04` | `NES_CLK_CTRL` | `0x111` | NESCRYPT source, jitter and performance |
 //! | `0x08` | `SENS_CTRL` | `0x1F00` | reserved 12:8 read 1 (observed) |
 //! | `0x0C` | `SENS_STAT` | `0x07` | 7:5 rc; 2:0 read 1 (observed) |
-//! | `0x10` | `CLK_PWR_SAVE` | 0 | AES bit 7, EDES bit 12 |
+//! | `0x10` | `CLK_PWR_SAVE` | 0 | NESCRYPT bit 6, AES bit 7, EDES bit 12 |
 //! | `0x14` | `CLK_PARK` | `0x8004_14D0` | one bit per block; drives `park{n}` |
 //! | `0x18` | `PWR_SUPPLY_CTRL` | `0x2` | |
 //! | `0x1C` | `PWR_SUPPLY_STAT` | `0x71` | read-only (observed) |
@@ -26,7 +26,7 @@
 //!
 //! `clk-cpu` names the CPU domain derived from AutoRun. With that link,
 //! CLK_CTRL selects the internal performance and average jitter rates
-//! or an external CLK multiplier. The AES and EDES power-save bits gate
+//! or an external CLK multiplier. The accelerator power-save bits gate
 //! the core and CPU-clocked counters while the selected engine is busy.
 //! Each `CLK_PARK` bit `n` drives the `park{n}` output, which a board wires to
 //! that block's `park` input (bit 4 CRC, 6 NESCRYPT, 7 AES, 10 IART, 12 EDES,
@@ -389,6 +389,7 @@ impl Regs {
         self.drive_pulls();
         if let Some(tree) = &self.tree {
             tree.configure(self.value(0), true);
+            tree.configure_nes(self.value(1));
             tree.power_save(self.value(4), false);
         }
     }
@@ -454,6 +455,7 @@ impl MemOps for Regs {
         if let Some(tree) = &self.tree {
             match offset {
                 0 => tree.configure(self.value(i), true),
+                4 => tree.configure_nes(self.value(i)),
                 0x10 => tree.power_save(self.value(i), false),
                 _ => {}
             }
@@ -590,6 +592,7 @@ impl Device for RegFile {
         self.regs.drive_pulls();
         if let Some(tree) = &self.regs.tree {
             tree.configure(self.regs.value(0), false);
+            tree.configure_nes(self.regs.value(1));
             tree.power_save(self.regs.value(4), true);
         }
         Ok(())
@@ -707,7 +710,12 @@ impl Instance for RegFile {
                             "clk-cpu must have a clock domain derived from AutoRun",
                         ),
                     })?;
-            tree.bind_cpu_clock(domain);
+            let parent = ctx
+                .clocks()
+                .domain(domain)
+                .ok()
+                .and_then(|clock| clock.parent());
+            tree.bind_cpu_clock(domain, parent);
         }
         Ok(())
     }

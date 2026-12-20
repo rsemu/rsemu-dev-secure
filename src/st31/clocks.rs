@@ -18,6 +18,8 @@ pub(super) const POWER_LINK: PropertySpec = PropertySpec {
     summary: "ST31 clock generator controlling accelerator power save",
 };
 
+pub(super) const PS_NES: u32 = 1 << 6;
+const NES_REDUCED: u32 = 1 << 8;
 const EXT_CLK_EN: u32 = 1 << 8;
 const MUL: u32 = 1 << 9;
 
@@ -48,6 +50,8 @@ impl Source {
 #[derive(Debug)]
 struct State {
     core: Option<DomainId>,
+    autorun_domain: Option<DomainId>,
+    nes_ctrl: u32,
     power_save: u32,
     busy: u32,
     ctrl: u32,
@@ -57,6 +61,16 @@ struct State {
 }
 
 impl State {
+    // Select the 20% performance divider while NESCRYPT is active.
+    // Retain the programmed divider for readback and automatic return.
+    fn cpu_ctrl(&self) -> u32 {
+        if self.busy & PS_NES != 0 && self.power_save & PS_NES == 0 {
+            (self.ctrl & !15) | 4
+        } else {
+            self.ctrl
+        }
+    }
+
     fn paused(&self) -> bool {
         self.power_save & self.busy != 0
     }
@@ -79,6 +93,8 @@ impl Tree {
                 LockRank::LEAF,
                 State {
                     core: None,
+                    autorun_domain: None,
+                    nes_ctrl: 0x111,
                     power_save: 0,
                     busy: 0,
                     ctrl: 0x1f,
@@ -90,6 +106,32 @@ impl Tree {
         }
     }
 
+    fn performance(ctrl: u32) -> Ratio {
+        Ratio(
+            PERF[(ctrl & 15) as usize] * JITTER[((ctrl >> 4) & 3) as usize],
+            4000,
+        )
+    }
+
+    // NESCRYPT runs independently of CLK_CTRL. Convert the total duration
+    // to AutoRun ticks, rounding up once, even for the faster oscillator.
+    pub(super) fn nes_ticks(&self, cycles: u64) -> u64 {
+        let ctrl = self.state.lock().nes_ctrl;
+        let Ratio(n, d) = Self::performance(ctrl);
+        // The independent oscillator averages about 1.4 times the
+        // reduced-performance source, which runs at twice AutoRun.
+        let (mul, div) = if ctrl & NES_REDUCED != 0 {
+            (2, 1)
+        } else {
+            (14, 5)
+        };
+        (cycles * d * div).div_ceil(n * mul)
+    }
+
+    pub(super) fn configure_nes(&self, ctrl: u32) {
+        self.state.lock().nes_ctrl = ctrl;
+    }
+
     fn ratio(&self, ctrl: u32, source: u32) -> Ratio {
         match source {
             1 => Ratio(self.ext, self.autorun),
@@ -98,10 +140,7 @@ impl Tree {
                 let multiplier = if ctrl & MUL == 0 { 1 } else { 2 };
                 Ratio(self.ext * multiplier, self.autorun)
             }
-            _ => Ratio(
-                PERF[(ctrl & 15) as usize] * JITTER[((ctrl >> 4) & 3) as usize],
-                4000,
-            ),
+            _ => Self::performance(ctrl),
         }
     }
 
@@ -121,7 +160,7 @@ impl Tree {
 
     /// The same selected frequency used to clock the NVM domain.
     pub(super) fn cpu_rate(&self) -> Rational {
-        let Ratio(n, d) = self.ratio(self.state.lock().ctrl, 0);
+        let Ratio(n, d) = self.ratio(self.state.lock().cpu_ctrl(), 0);
         Rational::integer(self.autorun)
             .checked_scale(n, d)
             .expect("both clock inputs fit in 32 bits")
@@ -134,7 +173,7 @@ impl Tree {
 
     pub(super) fn attach_flash(&self, wait: Arc<AtomicBool>) {
         let mut state = self.state.lock();
-        wait.store(self.wait(state.ctrl), Ordering::Relaxed);
+        wait.store(self.wait(state.cpu_ctrl()), Ordering::Relaxed);
         state.waits.push(wait);
     }
 
@@ -142,7 +181,7 @@ impl Tree {
         let (domains, ctrl) = {
             let mut state = self.state.lock();
             state.control = Some(control.clone());
-            (state.domains.clone(), state.ctrl)
+            (state.domains.clone(), state.cpu_ctrl())
         };
         for (id, source) in domains {
             let Ratio(n, d) = self.relative_rate(ctrl, source);
@@ -153,34 +192,16 @@ impl Tree {
     // Snapshot restore also restores the scheduler's exact domain rates,
     // phases and pending requests. Only rebuild the selector cache then.
     pub(super) fn configure(&self, ctrl: u32, notify: bool) {
-        let (control, domains) = {
-            let mut state = self.state.lock();
-            let previous = state.ctrl;
-            state.ctrl = ctrl;
-            let wait = self.wait(ctrl);
-            for enabled in &state.waits {
-                enabled.store(wait, Ordering::Relaxed);
-            }
-            if !notify || self.ratio(previous, 0) == self.ratio(ctrl, 0) {
-                return;
-            }
-            (state.control.clone(), state.domains.clone())
-        };
-        if let Some(control) = control {
-            for (id, source) in domains {
-                if matches!(
-                    source,
-                    Source::CpuClock | Source::Direct(0) | Source::WatchdogStable
-                ) {
-                    let Ratio(n, d) = self.relative_rate(ctrl, source);
-                    control.request(id, n, d);
-                }
-            }
-        }
+        self.update(!notify, |state| state.ctrl = ctrl);
     }
 
-    pub(super) fn bind_cpu_clock(&self, domain: DomainId) {
+    pub(super) fn bind_cpu_clock(&self, domain: DomainId, parent: Option<DomainId>) {
+        self.state.lock().autorun_domain = parent;
         self.set_source(domain, Source::CpuClock, false);
+    }
+
+    pub(super) fn autorun_domain(&self) -> Option<DomainId> {
+        self.state.lock().autorun_domain
     }
 
     pub(super) fn bind_core(&self, domain: DomainId) {
@@ -188,11 +209,11 @@ impl Tree {
     }
 
     pub(super) fn power_save(&self, mask: u32, restoring: bool) {
-        self.update_gates(restoring, |state| state.power_save = mask);
+        self.update(restoring, |state| state.power_save = mask);
     }
 
-    pub(super) fn engine_busy(&self, mask: u32, busy: bool) {
-        self.update_gates(false, |state| {
+    pub(super) fn engine_busy(&self, mask: u32, busy: bool, restoring: bool) {
+        self.update(restoring, |state| {
             if busy {
                 state.busy |= mask;
             } else {
@@ -204,25 +225,48 @@ impl Tree {
     // Keep the shared CPU clock running so the engines can finish. Stop
     // only the core and the counters currently clocked with it. The gate
     // is derived from the saved enable bits and operation deadlines.
-    fn update_gates(&self, restoring: bool, change: impl FnOnce(&mut State)) {
-        let (control, core, domains, pause) = {
+    fn update(&self, restoring: bool, change: impl FnOnce(&mut State)) {
+        let (control, core, domains, gate, rate) = {
             let mut state = self.state.lock();
             let was_paused = state.paused();
+            let previous = state.cpu_ctrl();
             change(&mut state);
-            let pause = state.paused();
-            if !restoring && was_paused == pause {
+            let ctrl = state.cpu_ctrl();
+            let changed = self.ratio(previous, 0) != self.ratio(ctrl, 0);
+            if changed {
+                let wait = self.wait(ctrl);
+                for enabled in &state.waits {
+                    enabled.store(wait, Ordering::Relaxed);
+                }
+            }
+            // A snapshot includes rates and phases but the gate is
+            // reconstructed from the saved mask and busy deadlines.
+            let gate = (restoring || was_paused != state.paused()).then(|| state.paused());
+            let rate = (changed && !restoring).then_some(ctrl);
+            if rate.is_none() && gate.is_none() {
                 return;
             }
             let Some(control) = state.control.clone() else {
                 return;
             };
-            (control, state.core, state.domains.clone(), pause)
+            (control, state.core, state.domains.clone(), gate, rate)
         };
-        if let Some(core) = core {
+        if let (Some(core), Some(pause)) = (core, gate) {
             control.request_gate(core, pause);
         }
         for (id, source) in domains {
-            if source != Source::CpuClock {
+            if let Some(ctrl) = rate
+                && matches!(
+                    source,
+                    Source::CpuClock | Source::Direct(0) | Source::WatchdogStable
+                )
+            {
+                let Ratio(n, d) = self.relative_rate(ctrl, source);
+                control.request(id, n, d);
+            }
+            if let Some(pause) = gate
+                && source != Source::CpuClock
+            {
                 control.request_gate(id, pause && source.follows_core());
             }
         }
@@ -254,7 +298,7 @@ impl Tree {
             } else {
                 state.domains.push((domain, source));
             }
-            (state.control.clone(), state.ctrl, state.paused())
+            (state.control.clone(), state.cpu_ctrl(), state.paused())
         };
         if let Some(control) = control {
             if notify {

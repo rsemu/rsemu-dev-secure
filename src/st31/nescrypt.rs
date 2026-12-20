@@ -49,11 +49,17 @@
 //!
 //! # Timing
 //!
-//! Operations complete at once — `Busy` never reads 1 — as the other crypto
-//! engines here; the cycle counts of the notes are not charged. Completion
-//! raises `irq` (IRQ 8) on `Done` 0→1 with `IRQ_EN` set — held until the
-//! handler touches `NES_STAT`, as rsemu's NVIC inputs are levels — and pulses
-//! `event` when `WaitForEvent` is set.
+//! With `clk-gen` the block counts AutoRun ticks, using the clock settings
+//! at launch to convert the operation duration. A standalone engine with
+//! its own clock and no generator counts engine cycles directly. An
+//! unclocked instance completes synchronously.
+//!
+//! A valid command clears `Done` and latches the pointers. While busy,
+//! software can set up pointers for the next command or abort with
+//! `SoftClr`. Completion commits the result, increments `OPCOUNT`, sets
+//! `Done` and signals IRQ8 if enabled. The IRQ stays high until a guest
+//! accesses `NES_STAT`. An enabled WFE event pulses at completion. The
+//! exact advance of that pulse on hardware is unknown.
 //!
 //! The arithmetic is textbook (Montgomery, *Modular multiplication without
 //! trial division*, 1985, for REDC; schoolbook multiplication and binary long
@@ -69,8 +75,8 @@ use alloc::vec::Vec;
 use rsemu_core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
 use rsemu_core::error::{BusError, Result};
 use rsemu_core::machine::Instance;
-use rsemu_core::machine::validate::{ClassSchema, PortDir};
-use rsemu_core::props::Props;
+use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
+use rsemu_core::props::{Props, ValueKind};
 use rsemu_core::space::{
     AccessConstraints, MemAttrs, MemOps, MemResult, RamStore, Region, RegionRef,
 };
@@ -83,7 +89,7 @@ use super::common::{self, Common};
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "st31.nescrypt";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 /// The register window.
 pub const REGISTER_BYTES: u64 = 0x28;
 /// The operand RAM.
@@ -95,6 +101,7 @@ const CTRL1_IRQ_EN: u32 = 1 << 2;
 const CTRL1_WFE: u32 = 1 << 3;
 const STAT_DONE: u32 = 1 << 2;
 const STAT_CARRY: u32 = 1 << 6;
+const STAT_BUSY: u32 = 1 << 7;
 const SUBN: u32 = 1 << 7;
 
 // ---------------------------------------------------------------------------
@@ -327,6 +334,38 @@ struct State {
     /// `Done` rose with `IRQ_EN` set and no `NES_STAT` access has
     /// acknowledged it yet.
     irq_latch: bool,
+    /// Operands use the pointers at launch. The visible registers may
+    /// already be set up for the next command by the time this one ends.
+    latched: [u32; 4],
+    rewritten: u8,
+}
+
+impl State {
+    fn pointers(&self) -> [u32; 4] {
+        [self.ptr_a, self.ptr_b, self.ptr_n, self.ptr_r]
+    }
+
+    fn set_pointers(&mut self, pointers: [u32; 4]) {
+        [self.ptr_a, self.ptr_b, self.ptr_n, self.ptr_r] = pointers;
+    }
+
+    // Clock edges for an implemented command. Only the opcode and block
+    // counts are timing inputs. SIZE_A and SIZE each encode count minus one.
+    fn cycles(&self, op: u32) -> Option<u64> {
+        let a = u64::from(self.size_a) + 1;
+        let b = u64::from(self.size) + 1;
+        Some(match op {
+            0x09 | 0x89 => 139,
+            0x01..=0x03 | 0x81..=0x83 => a * (32 * b + 97) + 2,
+            0x06 | 0x86 => a * (32 * a + 97) + 2,
+            0x0f | 0x8f => b * (32 * b + 97) + 2,
+            0x30 | 0x31 => 64 * b + 22,
+            0x40 | 0x41 | 0xc0 | 0xc1 => a * (32 * b + 50) + 2,
+            0x60 | 0xe0 => a * (64 * (64 * b + 12) + 20) + 1,
+            0x70 | 0x71 | 0xf0 | 0xf1 => 32 * b + 13,
+            _ => return None,
+        })
+    }
 }
 
 /// One operation as the engine ran it, for checking against a reference.
@@ -378,6 +417,7 @@ impl fmt::Display for TraceOp {
 }
 
 struct Regs {
+    clock: common::OperationClock,
     common: Arc<Common>,
     state: Mutex<State>,
     trace: Mutex<Option<Vec<TraceOp>>>,
@@ -589,11 +629,86 @@ impl Regs {
         true
     }
 
-    fn levels(&self) {
-        let (irq, _) = {
-            let st = self.state.lock();
-            (st.irq_latch, ())
+    fn finish(&self, st: &mut State) -> bool {
+        let op = st.ctrl2;
+        let mut work = *st;
+        work.set_pointers(st.latched);
+        let tracing = self.trace.lock().is_some();
+        let before = tracing.then(|| {
+            let mut ram = vec![0u8; RAM_BYTES as usize];
+            let _ = self.ram.read_at(0, &mut ram);
+            ram
+        });
+        let ran = self.execute(&mut work, op);
+        if let Some(ram_before) = before
+            && ran
+        {
+            let mut ram_after = vec![0u8; RAM_BYTES as usize];
+            let _ = self.ram.read_at(0, &mut ram_after);
+            if let Some(trace) = self.trace.lock().as_mut() {
+                trace.push(TraceOp {
+                    op,
+                    sizes: (st.size_a, st.size),
+                    ptrs: st.latched,
+                    ptrs_after: work.pointers(),
+                    nprime: st.nprime,
+                    ram_before,
+                    ram_after,
+                    carry: work.carry,
+                });
+            }
+        }
+        if ran {
+            if work.ctrl1 & CTRL1_IRQ_EN != 0 {
+                work.irq_latch = true;
+            }
+            work.done = true;
+            work.opcount = (work.opcount + 1) & 0xff;
+            let mut pointers = work.pointers();
+            for (index, ptr) in st.pointers().into_iter().enumerate() {
+                if st.rewritten & (1 << index) != 0 {
+                    pointers[index] = ptr;
+                }
+            }
+            work.set_pointers(pointers);
+            work.rewritten = 0;
+            work.latched = [0; 4];
+            *st = work;
+        }
+        ran && st.ctrl1 & CTRL1_WFE != 0
+    }
+
+    fn advance_to(&self, tick: u64) {
+        let event = {
+            let mut st = self.state.lock();
+            if !self.clock.advance(tick) {
+                return;
+            }
+            self.finish(&mut st)
         };
+        self.signal(event);
+    }
+
+    fn reset(&self) {
+        let mut st = self.state.lock();
+        self.clock.cancel();
+        *st = State::default();
+        drop(st);
+        self.levels();
+    }
+
+    fn signal(&self, event: bool) {
+        self.levels();
+        if event {
+            let src = self.event.lock().clone();
+            if let Some(src) = src {
+                src.pulse(Level::High);
+            }
+        }
+    }
+
+    fn levels(&self) {
+        let irq = self.state.lock().irq_latch;
         let src = self.irq.lock().clone();
         if let Some(src) = src {
             src.set(Level::from_bool(irq));
@@ -608,7 +723,11 @@ impl Regs {
         Some(match offset {
             0x00 => st.ctrl1,
             0x04 => st.ctrl2,
-            0x08 => (if st.carry { STAT_CARRY } else { 0 }) | (if st.done { STAT_DONE } else { 0 }),
+            0x08 => {
+                (u32::from(st.carry) * STAT_CARRY)
+                    | (u32::from(st.done) * STAT_DONE)
+                    | (u32::from(self.clock.busy()) * STAT_BUSY)
+            }
             0x0c => st.size_a,
             0x10 => st.size,
             0x14 => st.ptr_a,
@@ -624,9 +743,17 @@ impl Regs {
     fn write_reg(&self, offset: u64, value: u32) -> Option<bool> {
         let mut st = self.state.lock();
         let mut event = false;
+        if self.clock.busy() {
+            match offset {
+                0x00 if value & CTRL1_SOFTCLR != 0 => {}
+                0x14 | 0x18 | 0x1c | 0x20 => st.rewritten |= 1 << ((offset - 0x14) / 4),
+                _ => return Some(false),
+            }
+        }
         match offset {
             0x00 => {
                 if value & CTRL1_SOFTCLR != 0 {
+                    self.clock.cancel();
                     let nprime = st.nprime;
                     *st = State {
                         nprime,
@@ -639,42 +766,16 @@ impl Regs {
             0x04 => {
                 let op = value & 0xff;
                 st.ctrl2 = op;
-                let mut work = *st;
-                work.done = false;
-                let tracing = self.trace.lock().is_some();
-                let before = tracing.then(|| {
-                    let mut ram = vec![0u8; RAM_BYTES as usize];
-                    let _ = self.ram.read_at(0, &mut ram);
-                    ram
-                });
-                let ran = self.execute(&mut work, op);
-                if let Some(ram_before) = before
-                    && ran
-                {
-                    let mut ram_after = vec![0u8; RAM_BYTES as usize];
-                    let _ = self.ram.read_at(0, &mut ram_after);
-                    if let Some(trace) = self.trace.lock().as_mut() {
-                        trace.push(TraceOp {
-                            op,
-                            sizes: (st.size_a, st.size),
-                            ptrs: [st.ptr_a, st.ptr_b, st.ptr_n, st.ptr_r],
-                            ptrs_after: [work.ptr_a, work.ptr_b, work.ptr_n, work.ptr_r],
-                            nprime: st.nprime,
-                            ram_before,
-                            ram_after,
-                            carry: work.carry,
-                        });
+                if let Some(cycles) = st.cycles(op) {
+                    st.latched = st.pointers();
+                    st.done = false;
+                    let ticks = self
+                        .clock
+                        .tree()
+                        .map_or(cycles, |tree| tree.nes_ticks(cycles));
+                    if !self.clock.schedule(ticks) {
+                        event = self.finish(&mut st);
                     }
-                }
-                if ran {
-                    // The IRQ "fires on Done 0→1".
-                    if !work.done && work.ctrl1 & CTRL1_IRQ_EN != 0 {
-                        work.irq_latch = true;
-                    }
-                    work.done = true;
-                    work.opcount = (work.opcount + 1) & 0xff;
-                    event = work.ctrl1 & CTRL1_WFE != 0;
-                    *st = work;
                 }
             }
             0x08 => {
@@ -705,6 +806,9 @@ impl MemOps for Regs {
             dst.fill(0);
             return Ok(());
         }
+        if let Some(at) = self.clock.lazy.sync(attrs) {
+            self.advance_to(at);
+        }
         let res = match self.read_reg(offset, attrs.debug) {
             Some(v) => {
                 common::put(dst, v);
@@ -712,8 +816,11 @@ impl MemOps for Regs {
             }
             None => self.common.refuse(Some(dst), attrs),
         };
-        if offset == 0x08 && !attrs.debug {
-            self.levels();
+        if !attrs.debug {
+            if offset == 0x08 {
+                self.levels();
+            }
+            self.clock.lazy.settle();
         }
         res
     }
@@ -725,19 +832,18 @@ impl MemOps for Regs {
         if attrs.debug {
             return Err(BusError::BadAccess);
         }
-        match self.write_reg(offset, common::word(src)) {
+        if let Some(at) = self.clock.lazy.sync(attrs) {
+            self.advance_to(at);
+        }
+        let result = match self.write_reg(offset, common::word(src)) {
             Some(event) => {
-                self.levels();
-                if event {
-                    let src = self.event.lock().clone();
-                    if let Some(src) = src {
-                        src.pulse(Level::High);
-                    }
-                }
+                self.signal(event);
                 Ok(())
             }
             None => self.common.refuse(None, attrs),
-        }
+        };
+        self.clock.lazy.settle();
+        result
     }
 
     fn constraints(&self) -> AccessConstraints {
@@ -758,10 +864,12 @@ impl Nescrypt {
     ///
     /// # Errors
     ///
-    /// An unknown property, or no memory for the RAM.
+    /// An invalid property, or no memory for the RAM.
     pub fn new(props: &Props) -> Result<Nescrypt> {
-        props.reader().finish()?;
-        Nescrypt::build()
+        let mut r = props.reader();
+        let generator = r.optional_link("clk-gen")?.map(|link| link.as_str().into());
+        r.finish()?;
+        Nescrypt::configured(generator)
     }
 
     /// Build one directly.
@@ -770,8 +878,13 @@ impl Nescrypt {
     ///
     /// No memory for the RAM.
     pub fn build() -> Result<Nescrypt> {
+        Nescrypt::configured(None)
+    }
+
+    fn configured(generator: Option<alloc::string::String>) -> Result<Nescrypt> {
         let ram = Arc::new(RamStore::try_new(RAM_BYTES)?);
         let regs = Arc::new(Regs {
+            clock: common::OperationClock::accelerator(generator, super::clocks::PS_NES),
             common: Arc::new(Common::new()),
             state: Mutex::with_rank(LockRank::DEVICE, State::default()),
             trace: Mutex::with_rank(LockRank::LEAF, None),
@@ -821,8 +934,7 @@ impl Device for Nescrypt {
     }
 
     fn reset(&self, _kind: ResetKind) {
-        *self.regs.state.lock() = State::default();
-        self.regs.levels();
+        self.regs.reset();
     }
 
     fn save(&self, w: &mut ChunkWriter<'_>) -> Result<()> {
@@ -839,7 +951,16 @@ impl Device for Nescrypt {
         w.write_u64((st.nprime >> 64) as u64)?;
         let mut ram = vec![0u8; RAM_BYTES as usize];
         let _ = self.regs.ram.read_at(0, &mut ram);
-        w.write_bytes(&ram)
+        w.write_bytes(&ram)?;
+        self.regs.clock.save(w)?;
+        w.write_bool(st.irq_latch)?;
+        if self.regs.clock.busy() {
+            for ptr in st.latched {
+                w.write_u8(ptr as u8)?;
+            }
+            w.write_u8(st.rewritten)?;
+        }
+        Ok(())
     }
 
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
@@ -864,10 +985,39 @@ impl Device for Nescrypt {
                 "snapshot has a NESCRYPT RAM of the wrong size".into(),
             ));
         }
+        self.regs.clock.load(r)?;
+        st.irq_latch = r.read_bool()?;
+        if self.regs.clock.busy() {
+            for ptr in &mut st.latched {
+                *ptr = u32::from(r.read_u8()?);
+            }
+            st.rewritten = r.read_u8()?;
+            if st.rewritten > 0xf
+                || st.latched[2] > 0x7f
+                || st.done
+                || st.size > 0x1f
+                || st.size_a > 0x1f
+                || st.cycles(st.ctrl2).is_none()
+            {
+                return Err(rsemu_core::error::Error::State(
+                    "invalid NESCRYPT operation".into(),
+                ));
+            }
+        }
         let _ = self.regs.ram.write_at(0, ram);
         *self.regs.state.lock() = st;
-        self.regs.levels();
         Ok(())
+    }
+
+    fn after_load(&self) {
+        // The saved wire distinguishes an unacknowledged completion
+        // from one whose status was already read, even in v1 snapshots.
+        let irq = self.regs.irq.lock().clone();
+        if let Some(src) = irq
+            && src.level() == Level::High
+        {
+            self.regs.state.lock().irq_latch = true;
+        }
     }
 
     fn region(&self, name: &str) -> Option<RegionRef> {
@@ -907,22 +1057,59 @@ impl Device for Nescrypt {
             sources,
             Some(Arc::new(move |high| {
                 if high && let Some(regs) = weak.upgrade() {
-                    *regs.state.lock() = State::default();
-                    regs.levels();
+                    regs.clock.lazy.sync_marked();
+                    regs.reset();
+                    regs.clock.lazy.settle();
                 }
             })),
         )
     }
+
+    fn lazy_domain(&self) -> Option<rsemu_core::clock::DomainId> {
+        self.regs.clock.tree()?.autorun_domain()
+    }
+
+    fn is_lazy(&self) -> bool {
+        self.regs.clock.clocked() || self.lazy_domain().is_some()
+    }
+
+    fn current_tick(&self) -> u64 {
+        self.regs.clock.lazy.tick()
+    }
+
+    fn next_event_tick(&self) -> Option<u64> {
+        self.regs.clock.lazy.next()
+    }
+
+    fn advance_to(&self, tick: u64) {
+        self.regs.advance_to(tick);
+    }
+
+    fn attach_lazy(&self, handle: rsemu_core::sched::LazyHandle) {
+        self.regs.clock.set_clocked(true);
+        self.regs.clock.lazy.attach(handle);
+    }
 }
 
-impl Instance for Nescrypt {}
+impl Instance for Nescrypt {
+    fn bind(&self, ctx: &rsemu_core::machine::BindCtx<'_>) -> Result<()> {
+        self.regs.clock.bind(ctx)
+    }
+}
+
+// V1 completed synchronously. The IRQ line, if wired, is restored
+// separately by the machine and reconciled in after_load.
+pub(crate) fn migrate_v1(r: &mut ChunkReader<'_>, out: &mut Vec<u8>) -> Result<()> {
+    common::untimed_operation(r, out)?;
+    out.write_bool(false)
+}
 
 /// The `st31.nescrypt` device class.
 pub static CLASS: DeviceClass = DeviceClass {
     name: CLASS_NAME,
     version: STATE_VERSION,
     summary: "ST31 NESCRYPT big-number coprocessor: Montgomery, multiply, divide, add/sub over GF(p) and GF(2^n)",
-    properties: &[],
+    properties: &[super::clocks::POWER_LINK],
     construct: |props| Ok(Box::new(Nescrypt::new(props)?)),
 };
 
@@ -949,6 +1136,7 @@ pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
 pub fn schema() -> ClassSchema {
     common::ports(
         ClassSchema::new(CLASS_NAME)
+            .prop(PropSchema::new("clk-gen", ValueKind::Link))
             .region("")
             .region("regs")
             .region("ram")
@@ -980,6 +1168,54 @@ mod tests {
 
     fn get(n: &Nescrypt, index: u32, blocks: usize) -> Big {
         n.regs.load(index, blocks)
+    }
+
+    #[test]
+    fn cycle_counts_use_the_selected_block_counts() {
+        let st = State {
+            size_a: 1,
+            size: 2,
+            ..State::default()
+        };
+        for (ops, cycles) in [
+            (&[0x09, 0x89][..], 139),
+            (&[0x01, 0x02, 0x03, 0x81, 0x82, 0x83], 388),
+            (&[0x06, 0x86], 324),
+            (&[0x0f, 0x8f], 581),
+            (&[0x30, 0x31], 214),
+            (&[0x40, 0x41, 0xc0, 0xc1], 294),
+            (&[0x60, 0xe0], 26_153),
+            (&[0x70, 0x71, 0xf0, 0xf1], 109),
+        ] {
+            for &op in ops {
+                assert_eq!(st.cycles(op), Some(cycles), "opcode {op:#x}");
+            }
+        }
+        assert_eq!(st.cycles(0x55), None);
+    }
+
+    #[test]
+    fn an_old_completed_command_migrates_idle_without_inventing_an_irq() {
+        use alloc::borrow::Cow;
+        use rsemu_core::machine::Catalog;
+        use rsemu_core::state::StateReader;
+
+        let mut catalog = Catalog::new();
+        crate::register(&mut catalog).unwrap();
+        let n = Nescrypt::build().unwrap();
+        poke(&n, 0x00, CTRL1_IRQ_EN);
+        poke(&n, 0x04, 0x70);
+        assert_eq!(peek(&n, 0x08), STAT_DONE); // acknowledge
+        let bytes = common::snapshot(&n);
+        let state = StateReader::new(&bytes).unwrap();
+        let (class, version, data) = state.load_raw("dev").unwrap();
+        // V1 ended after the RAM, before tick, deadline and IRQ latch.
+        let v1 = &data[..data.len() - 17];
+        let upgraded = catalog
+            .migrations()
+            .upgrade(class, 1, version, Cow::Borrowed(v1))
+            .unwrap();
+        assert_eq!(upgraded.as_ref(), data);
     }
 
     #[test]

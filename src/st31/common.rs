@@ -446,12 +446,13 @@ impl OperationClock {
         Ok(())
     }
 
-    fn signal_busy(&self, busy: bool) {
-        if let Some(power) = &self.power {
-            let tree = power.tree.lock().clone();
-            if let Some(tree) = tree {
-                tree.engine_busy(power.mask, busy);
-            }
+    pub(super) fn tree(&self) -> Option<Arc<super::clocks::Tree>> {
+        self.power.as_ref()?.tree.lock().clone()
+    }
+
+    fn signal_busy(&self, restoring: bool) {
+        if let (Some(power), Some(tree)) = (&self.power, self.tree()) {
+            tree.engine_busy(power.mask, self.busy(), restoring);
         }
     }
 
@@ -480,7 +481,7 @@ impl OperationClock {
             return false;
         }
         self.lazy.publish(now, Some(end));
-        self.signal_busy(true);
+        self.signal_busy(false);
         true
     }
 
@@ -512,7 +513,7 @@ impl OperationClock {
             return Err(Error::State("invalid ST31 operation deadline".into()));
         }
         self.lazy.publish(tick, (end != u64::MAX).then_some(end));
-        self.signal_busy(self.busy());
+        self.signal_busy(true);
         Ok(())
     }
 }

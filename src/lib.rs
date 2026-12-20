@@ -137,6 +137,11 @@ pub fn register(c: &mut rsemu_core::machine::Catalog) -> rsemu_core::Result<()> 
             crate::st31::iart::migrations(c.migrations_mut())?;
             crate::st31::sec::migrations(c.migrations_mut())?;
             crate::st31::regfile::signature::migrations(c.migrations_mut())?;
+            c.migrations_mut().register(
+                crate::st31::nescrypt::CLASS_NAME,
+                1,
+                crate::st31::nescrypt::migrate_v1,
+            )?;
             for class in [
                 crate::st31::aes::CLASS_NAME,
                 crate::st31::edes::CLASS_NAME,

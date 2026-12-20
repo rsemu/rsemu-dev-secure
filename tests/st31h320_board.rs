@@ -12,6 +12,8 @@
 mod common;
 #[path = "st31h320/flash_delay.rs"]
 mod flash_delay;
+#[path = "st31h320/nes_timing.rs"]
+mod nes_timing;
 #[path = "st31h320/parity.rs"]
 mod parity;
 #[path = "st31h320/power_save.rs"]
