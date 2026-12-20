@@ -26,8 +26,10 @@
 //! `side`), the same one rsemu's STM32 USART takes in Smartcard mode, so a
 //! board puts the reader's USART on the other end. A frame is a byte: the
 //! link carries no bits, so parity errors, T=0 error signalling and
-//! repetition, inverse convention on the wire, and bit-banging through
-//! `IART_IO` are not modelled; the error flags never set.
+//! repetition and bit-banging through `IART_IO` are not modelled. The
+//! link carries the eight data levels in direct (LSB-first) order.
+//! With `CTRL.CONV` set, the shifter reverses and complements them
+//! (ISO/IEC 7816-3, initial character TS and coding conventions).
 //!
 //! Nothing leaves the chip unless `SEC_IO.IO_EN_OUT` is set
 //! (the notes' system/IO chapter): the `io-en` input carries it from
@@ -121,6 +123,8 @@ pub mod ctrl {
     pub const RUN: u32 = 1 << 0;
     /// RAM-buffer mode.
     pub const RAM_BUFFER: u32 = 1 << 2;
+    /// Inverse convention (MSB first, low encodes one).
+    pub const CONV: u32 = 1 << 3;
     /// One stop bit (else two).
     pub const STOP_BIT: u32 = 1 << 4;
     /// Halves the ETU (inferred; "driver-owned" in the notes).
@@ -221,6 +225,16 @@ impl Default for State {
 }
 
 impl State {
+    /// The same transform encodes and decodes. Sample CONV when the
+    /// shifter takes the byte, so a later write affects the next one.
+    fn data_levels(&self, byte: u8) -> u8 {
+        if self.ctrl & ctrl::CONV == 0 {
+            byte
+        } else {
+            !byte.reverse_bits()
+        }
+    }
+
     fn running(&self) -> bool {
         self.ctrl & ctrl::RUN != 0
     }
@@ -345,7 +359,7 @@ impl Regs {
                 if idx < RAM_BYTES {
                     let _ = self.ram.read_at(idx, &mut b);
                 }
-                st.shifter = Some((b[0], start + st.char_ticks()));
+                st.shifter = Some((st.data_levels(b[0]), start + st.char_ticks()));
                 st.tx_index += 1;
                 if st.tx_index >= st.tx_size {
                     st.tx_active = false;
@@ -356,7 +370,7 @@ impl Regs {
                 st.tx_rdy = true;
             }
         } else if let Some(b) = st.tx_hold.take() {
-            st.shifter = Some((b, start + st.char_ticks()));
+            st.shifter = Some((st.data_levels(b), start + st.char_ticks()));
             st.tx_rdy = true;
         }
     }
@@ -425,7 +439,7 @@ impl Regs {
             let mut b = [0u8];
             if link.read(&mut b) == 1 {
                 let start = st.looked.max(st.last_rx_end.unwrap_or(0));
-                st.rx_frame = Some((b[0], start + st.char_ticks()));
+                st.rx_frame = Some((st.data_levels(b[0]), start + st.char_ticks()));
                 // A start bit reloads the CWT counter; it counts again from
                 // the end of this character.
                 st.cwt_at = None;
@@ -1080,6 +1094,53 @@ mod tests {
         let mut got = [0u8; 8];
         assert_eq!(mcu.read(&mut got), 5);
         assert_eq!(&got[..5], &[0x3b, 0x90, 0x98, 0x10, 0x00]);
+    }
+
+    #[test]
+    fn inverse_convention_samples_each_character_in_both_directions() {
+        let (iart, reader) = setup();
+        poke(&iart, 0x08, ctrl::RUN | ctrl::CONV);
+        poke(&iart, 0x18, 0x3f); // TS in inverse convention
+        iart.advance_to(1);
+        poke(&iart, 0x08, ctrl::RUN);
+        iart.advance_to(96);
+        let mut data = [0];
+        assert_eq!(reader.read(&mut data), 1);
+        assert_eq!(data, [0x03]); // data levels as a direct receiver sees them
+        poke(&iart, 0x18, 0x3b);
+        iart.advance_to(192);
+        assert_eq!(reader.read(&mut data), 1);
+        assert_eq!(data, [0x3b]);
+
+        poke(&iart, 0x08, ctrl::RUN | ctrl::CONV);
+        reader.write(&[0xb7, 0x34]); // inverse 0x12 followed by direct 0x34
+        iart.advance_to(193);
+        poke(&iart, 0x08, ctrl::RUN);
+        iart.advance_to(288);
+        assert_eq!(peek(&iart, 0x1c), 0x12);
+        iart.advance_to(384);
+        assert_eq!(peek(&iart, 0x1c), 0x34);
+    }
+
+    #[test]
+    fn buffered_inverse_frames_keep_their_encoding_over_restore() {
+        let (iart, _) = setup();
+        iart.regs.ram.write_at(0, &[0x3f, 0x12]).unwrap();
+        poke(&iart, 0x2c, 2);
+        poke(&iart, 0x08, ctrl::RUN | ctrl::CONV | ctrl::RAM_BUFFER);
+        poke(&iart, 0x18, 0);
+        iart.advance_to(48);
+        let (back, reader) = setup();
+        crate::st31::common::assert_round_trip(&iart, &back);
+        back.advance_to(192);
+        let mut data = [0; 2];
+        assert_eq!(reader.read(&mut data), 2);
+        assert_eq!(data, [0x03, 0xb7]);
+        reader.write(&data);
+        back.advance_to(193);
+        back.advance_to(384);
+        back.regs.ram.read_at(0, &mut data).unwrap();
+        assert_eq!(data, [0x3f, 0x12]);
     }
 
     #[test]
