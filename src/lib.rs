@@ -123,6 +123,8 @@ pub fn register(c: &mut rsemu_core::machine::Catalog) -> rsemu_core::Result<()> 
             crate::st21nfc::bind,
             [crate::st21nfc::schema()],
         )?;
+        #[cfg(feature = "dev-ataes132a")]
+        crate::atmel::ataes132a::migrations(c.migrations_mut())?;
         #[cfg(feature = "dev-atecc")]
         crate::atmel::atecc::migrations(c.migrations_mut())?;
         #[cfg(feature = "dev-st25dv")]

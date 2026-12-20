@@ -37,7 +37,7 @@ fn main() -> rsemu_core::Result<()> {
 }
 ```
 
-Component features include `dev-at24c`, `dev-atecc`, `dev-ds28c36`,
+Component features include `dev-at24c`, `dev-ataes132a`, `dev-atecc`, `dev-ds28c36`,
 `dev-optiga`, `dev-st21nfc`, `dev-st25dv`, `dev-st25r3916`, `dev-st31`,
 `dev-tropic01`, `machine-st31h320`.
 The only default feature is `std`. See [Cargo.toml](Cargo.toml) for the full
@@ -46,6 +46,39 @@ on both dependencies and keep the component features you need.
 
 The rsemu dependencies declared by this crate are `rsemu-core`, `rsemu-bus`,
 `rsemu-cpu-arm`.
+
+### ATAES132A public identification
+
+Enable `dev-ataes132a` for an unprovisioned synthetic part with 4 KiB of
+user EEPROM. An example machine declaration is
+
+```text
+object eeprom "atmel.ataes132a" { bus = "spi", cs = 0, serial = 1 }
+```
+
+For I²C use `interface = "i2c"` and the seven-bit `address` (default
+`0x50`) in place of `cs`. Give each part its own public `serial` value
+(default 1). Bit n of `protected-zones` denies standard access to user
+zone n. The same bus handles ordinary EEPROM operations and identification.
+
+Write a byte to `0xffe0` to reset the command and response pointers. Write
+`09 0c 00 00 06 00 00 a9 e7` to `0xfe00` for INFO DeviceNum. A complete
+request with a valid CRC returns status `0x40` at `0xfff0` and a response
+of `06 00 0a 00 44 00` at `0xfe00`. Device number `0x0a` comes from
+[Microchip's ATAES132A datasheet](https://ww1.microchip.com/downloads/en/DeviceDoc/atmel-8914-cryptoauth-ataes132a-datasheet.pdf),
+Table O-2. Revision `0x00` is synthetic. INFO also reports ChipState,
+NoAuth and a zero MAC count. Commands and responses can span transfers.
+Incomplete or corrupt blocks set CRCE and produce no response.
+
+BlockRead is limited to the public serial at `0xf000`–`0xf007` (most
+significant byte first) and the device number at `0xf01a`. Standard
+reads hide the configuration and key areas. Authentication, key operations,
+provisioning and configuration writes are refused. Commands complete at
+STOP or CS release. Sleep and processing delays are unmodelled.
+
+Snapshots retain the public identity, staged writes and command and
+response positions. Restore with the same serial. Older snapshots use
+serial 1 and start in the power-up state.
 
 ## Developing
 
