@@ -24,10 +24,11 @@
 //!
 //! The IO0 pin is a byte-level [`bus::uart`](rsemu_bus::uart) link (`link`,
 //! `side`), the same one rsemu's STM32 USART takes in Smartcard mode, so a
-//! board puts the reader's USART on the other end. A frame is a byte: the
-//! link carries no bits, so parity errors, T=0 error signalling and
-//! repetition are not modelled. The
-//! link carries the eight data levels in direct (LSB-first) order.
+//! board puts the reader's USART on the other end. The byte link assumes
+//! good parity and stop bits. Omit `link` or set it to the empty string
+//! to clock the character on `io0-in` and `io0-out` instead. That path
+//! samples parity and stop bits and handles T=0 error signalling and
+//! repetition. Both paths use direct (LSB-first) order on the wire.
 //! With `CTRL.CONV` set, the shifter reverses and complements them
 //! (ISO/IEC 7816-3, initial character TS and coding conventions).
 //!
@@ -116,7 +117,8 @@ use super::common::{self, Common, Lazy};
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "st31.iart";
-const STATE_VERSION: u32 = 2;
+mod pins;
+const STATE_VERSION: u32 = 3;
 /// Wake on a falling IO edge with a high CLK in software mode.
 const WAKEUP_CFG: u32 = 1 << 2;
 /// The decoded register window.
@@ -138,8 +140,12 @@ pub mod ctrl {
     pub const HALF_ETU: u32 = 1 << 5;
     /// No parity bit.
     pub const NO_PARITY: u32 = 1 << 6;
+    /// Disable T=0 error signalling and retransmission.
+    pub const NO_REPLY: u32 = 1 << 7;
+    /// Strong drive through data and parity slots.
+    pub const PUSH_PULL_EN: u32 = 1 << 8;
     /// The bits that only change while `RUN` is clear.
-    pub const LOCKED: u32 = (1 << 8) | HALF_ETU | RAM_BUFFER;
+    pub const LOCKED: u32 = PUSH_PULL_EN | HALF_ETU | RAM_BUFFER;
     /// Every implemented bit.
     pub const MASK: u32 = 0x1ff;
 }
@@ -150,6 +156,12 @@ pub mod stat {
     pub const RX_FULL: u32 = 1 << 0;
     /// The transmit side can take more.
     pub const TX_RDY: u32 = 1 << 1;
+    /// Incorrect parity.
+    pub const PAR_ERR: u32 = 1 << 2;
+    /// Missing stop bit.
+    pub const FRM_ERR: u32 = 1 << 3;
+    /// The reader requested retransmission.
+    pub const TX_ERR: u32 = 1 << 5;
     /// Overrun.
     pub const OVR_ERR: u32 = 1 << 4;
     /// Nothing is being transmitted.
@@ -162,6 +174,7 @@ pub mod stat {
 
 #[derive(Debug, Clone)]
 struct State {
+    pins: pins::Pins,
     ctrl: u32,
     irq_en: u32,
     /// The software-cleared flags and, in single-byte mode, `RX_FULL`.
@@ -203,6 +216,7 @@ struct State {
 impl Default for State {
     fn default() -> State {
         State {
+            pins: pins::Pins::default(),
             ctrl: 0,
             irq_en: 0,
             flags: 0,
@@ -315,11 +329,11 @@ impl State {
     }
 
     fn next_event(&self) -> Option<u64> {
-        let mut at: Option<u64> = None;
+        let mut at = self.pins.next();
         let mut take = |t: u64| at = Some(at.map_or(t, |a: u64| a.min(t)));
         if let Some((_, end)) = self.shifter {
             take(end);
-        } else if self.tx_active || self.tx_hold.is_some() {
+        } else if (self.tx_active || self.tx_hold.is_some()) && self.pins.next().is_none() {
             take(self.tx_earliest().max(self.tick + 1));
         }
         if let Some((_, end)) = self.rx_frame {
@@ -359,18 +373,34 @@ impl Regs {
     }
 
     fn released(&self, st: &State) -> bool {
-        st.running() || !self.can_drive() || st.io != 0
+        !self.can_drive()
+            || if st.running() {
+                st.pin_high()
+            } else {
+                st.io != 0
+            }
     }
 
     fn drive_io(&self) {
         let out = self.io_out.lock().clone();
         if let Some(out) = out {
-            let released = self.released(&self.state.lock());
-            out.drive(Drive::open_drain(Level::from_bool(released)));
+            let drive = {
+                let st = self.state.lock();
+                let level = Level::from_bool(self.released(&st));
+                if self.can_drive() && st.push_pull() {
+                    Drive::strong(level)
+                } else {
+                    Drive::open_drain(level)
+                }
+            };
+            out.drive(drive);
         }
     }
 
     fn pad_input(&self, clock: bool, high: bool) {
+        if !clock && self.link.is_none() {
+            self.lazy.sync_marked();
+        }
         let wake = {
             let mut st = self.state.lock();
             if clock {
@@ -379,6 +409,10 @@ impl Regs {
             }
             let falling = st.io_in && !high;
             st.io_in = high;
+            if falling && self.link.is_none() && st.running() && !self.common.parked() {
+                st.start_rx_pin();
+                self.publish(&st);
+            }
             falling
                 && st.clk_pad
                 && st.pad & WAKEUP_CFG != 0
@@ -388,6 +422,10 @@ impl Regs {
         };
         if wake {
             self.pulse_wake();
+        }
+        if self.link.is_none() {
+            self.drive_irq();
+            self.lazy.settle();
         }
     }
 
@@ -400,7 +438,7 @@ impl Regs {
 
     /// Load the next byte into the free shifter, at `at`.
     fn load_shifter(&self, st: &mut State, at: u64) {
-        if !st.running() {
+        if !st.running() || (self.link.is_none() && st.rx_frame.is_some()) {
             return;
         }
         let start = at.max(st.tx_earliest());
@@ -425,6 +463,9 @@ impl Regs {
             st.shifter = Some((st.data_levels(b), start + st.char_ticks()));
             st.tx_rdy = true;
         }
+        if self.link.is_none() && st.shifter.is_some() {
+            st.start_tx_pin(start);
+        }
     }
 
     /// Advance to `target`, moving bytes as their frames end. Returns
@@ -435,6 +476,7 @@ impl Regs {
             let tx_due = match st.shifter {
                 Some((_, end)) if end <= target => Some(end),
                 None if st.running()
+                    && (self.link.is_some() || st.rx_frame.is_none())
                     && (st.tx_active || st.tx_hold.is_some())
                     && st.tx_earliest() <= target =>
                 {
@@ -447,11 +489,22 @@ impl Regs {
                 .filter(|&(_, end)| end <= target)
                 .map(|(_, end)| end);
             let cwt_due = st.cwt_at.filter(|&t| t <= target);
-            let next = [tx_due, rx_due, cwt_due].into_iter().flatten().min();
+            let pin_due = st.pins.next().filter(|t| *t <= target);
+            let next = [tx_due, rx_due, cwt_due, pin_due]
+                .into_iter()
+                .flatten()
+                .min();
             let Some(t) = next else { break };
             st.tick = st.tick.max(t);
+            if pin_due == Some(t) {
+                st.sample_pin();
+                continue;
+            }
             if tx_due == Some(t) {
                 if let Some((b, end)) = st.shifter.take() {
+                    if st.retry_tx(b, end) {
+                        continue;
+                    }
                     if self.can_drive()
                         && let Some(link) = &self.link
                     {
@@ -464,7 +517,9 @@ impl Regs {
             }
             if rx_due == Some(t) {
                 if let Some((b, end)) = st.rx_frame.take() {
-                    self.deliver(st, b);
+                    if let Some(b) = st.received(b) {
+                        self.deliver(st, b);
+                    }
                     st.last_rx_end = Some(end);
                     st.cwt_at =
                         (st.cwt != 0).then(|| end + u64::from(st.cwt) * st.etu() + st.etu() / 2);
@@ -566,6 +621,9 @@ impl Regs {
             self.step(&mut st, to);
             self.publish(&st);
         }
+        if self.link.is_none() {
+            self.drive_io();
+        }
         self.drive_irq();
     }
 
@@ -633,6 +691,14 @@ impl Regs {
                 st.ctrl = new & ctrl::MASK;
                 if !st.running() {
                     // "clearing RUN clears IART_IRQ_EN", and the CWT counter.
+                    if self.link.is_none() {
+                        st.pins = pins::Pins::default();
+                        st.shifter = None;
+                        st.rx_frame = None;
+                        st.tx_hold = None;
+                        st.tx_active = false;
+                        st.tx_rdy = true;
+                    }
                     st.irq_en = 0;
                     st.cwt_at = None;
                 } else if !was_running {
@@ -726,7 +792,7 @@ impl MemOps for Regs {
             self.advance_to(at);
         }
         let res = if self.write_reg(offset, common::word(src)) {
-            if matches!(offset, 0x00 | 0x08) {
+            if matches!(offset, 0x00 | 0x08 | 0x18) {
                 self.drive_io();
             }
             self.drive_irq();
@@ -771,14 +837,14 @@ impl Iart {
         };
         r.touch("clock");
         r.finish()?;
-        let link = match link_name {
+        let link = match link_name.filter(|s| !s.is_empty()) {
             Some(name) => Some(rsemu_bus::uart::links::attach(props, &name)?.end(side)),
             None => None,
         };
         Iart::build(link)
     }
 
-    /// Build one on `link` (or on no line at all).
+    /// Build one on `link` (or on the IO0 pads).
     ///
     /// # Errors
     ///
@@ -887,7 +953,9 @@ impl Device for Iart {
         w.write_bytes(&ram)?;
         rsemu_bus::uart::save_in_flight(self.regs.link.as_deref(), w)?;
         w.write_bool(st.io_in)?;
-        w.write_bool(st.clk_pad)
+        w.write_bool(st.clk_pad)?;
+        st.pins.save(w)?;
+        w.write_bool(st.irq_latch)
     }
 
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
@@ -944,14 +1012,16 @@ impl Device for Iart {
         rsemu_bus::uart::load_in_flight(self.regs.link.as_deref(), r)?;
         st.io_in = r.read_bool()?;
         st.clk_pad = r.read_bool()?;
+        st.pins = pins::Pins::load(r)?;
+        st.irq_latch = r.read_bool()?;
+        st.seen = st.stat() & st.irq_en;
         let mut live = self.regs.state.lock();
         *live = st;
         self.regs.publish(&live);
-        let receiving = live.receiving();
         drop(live);
         // Reconstruct the levels without replaying a start bit.
         self.regs.drive_io();
-        self.regs.drive_rx_active(receiving);
+        self.regs.drive_irq();
         Ok(())
     }
 
@@ -1071,7 +1141,7 @@ impl Device for Iart {
 
 impl Instance for Iart {}
 
-/// Add pulled-up input pads to older snapshots.
+/// Supply pulled-up pads for v1 and idle sampling and IRQ state for v2.
 ///
 /// # Errors
 ///
@@ -1081,6 +1151,11 @@ pub fn migrations(steps: &mut rsemu_core::state::Migrations) -> Result<()> {
         out.extend_from_slice(r.take(r.remaining())?);
         out.write_bool(true)?;
         out.write_bool(true)
+    })?;
+    steps.register(CLASS_NAME, 2, |r, out| {
+        out.extend_from_slice(r.take(r.remaining())?);
+        pins::Pins::default().save(out)?;
+        out.write_bool(false)
     })
 }
 
@@ -1094,7 +1169,7 @@ pub static CLASS: DeviceClass = DeviceClass {
             name: "link",
             kind: ValueKind::Str,
             required: false,
-            summary: "the bus::uart link IO0 is on (no line without one)",
+            summary: "the bus::uart link, empty or absent for contact-level framing",
         },
         PropertySpec {
             name: "side",

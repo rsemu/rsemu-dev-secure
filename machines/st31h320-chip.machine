@@ -39,7 +39,7 @@
 #   sys (default "st31-sys?"): media slot with the vendor area/system flash,
 #     0x0080_0000-0x0080_6FFF; optional: without it src/st31/sysarea.rs
 #     stands in (traceability data and the flash services firmware calls)
-#   link (default "iso7816"): the uart link IO0 is on
+#   link (default "iso7816"): UART link, or "" for bit timing on IO0 pins
 #   side (default "b"): which end of it
 #   ext-hz (default 7500000): the CLK pin's frequency
 #   cpu-hz (default 27500000): the AutoRun oscillator (measured 27.36-27.5 MHz)
