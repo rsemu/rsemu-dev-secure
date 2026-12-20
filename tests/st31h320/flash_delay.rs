@@ -66,6 +66,9 @@ fn an_irq_inside_the_callback_preserves_the_call_and_the_pending_program() {
         let mut vectors = rsemu_dev_secure::st31::rom::synthetic();
         vectors[68..72].copy_from_slice(&0x0010_0481u32.to_le_bytes());
         let (mut m, _) = board_with_images(&code, [("st31-rom", vectors.clone())]);
+        // Initialize the callback counter and IRQ release flag before their first loads.
+        set_word(&m, RECORD + 56, 0);
+        set_word(&m, RECORD + 64, 0);
         m.step_until(GlobalTime::from_nanos(50_000)).unwrap();
         assert_eq!(word(&m, FSTAT), 1);
         assert_eq!(word(&m, RECORD + 48), 64);
@@ -145,6 +148,7 @@ fn ram_callbacks_run_during_erase_and_invalid_or_cleared_pointers_fall_back_to_p
         code.resize(0x300, 0);
         code.extend(counting_callback());
         let (mut m, _) = board_with(&code);
+        set_word(&m, RECORD + 4, 0); // initialize the callback counter
         for (i, bytes) in counting_callback().as_chunks::<4>().0.iter().enumerate() {
             set_word(&m, RAM + 4 * i as u32, u32::from_le_bytes(*bytes));
         }
@@ -177,6 +181,7 @@ fn a_callback_can_unregister_itself_during_a_busy_program() {
         &[RECORD, 0x0080_6ed1],
     );
     let (mut m, _) = board_with(&code);
+    set_word(&m, RECORD + 4, 0); // initialize the callback counter
     m.step_until(GlobalTime::from_nanos(550_000)).unwrap();
     assert_eq!(word(&m, RECORD), 64);
     assert_eq!(word(&m, RECORD + 4), 1);
@@ -200,6 +205,7 @@ fn only_the_busy_wait_calls_back_while_flash_is_busy_and_the_mask_is_unmet() {
         code.resize(0x300, 0);
         code.extend(counting_callback());
         let (mut m, _) = board_with(&code);
+        set_word(&m, RECORD + 4, 0); // initialize the callback counter
         m.step_until(GlobalTime::from_nanos(10_000)).unwrap();
         set_word(&m, FSTAT - 4, 2); // page erase
         set_word(&m, DEST, 0);
