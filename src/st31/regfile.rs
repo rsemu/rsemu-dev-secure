@@ -86,7 +86,7 @@ use rsemu_core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, 
 use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
 use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
 use rsemu_core::value::{Endian, Width};
-use rsemu_core::wire::{Level, WireId, WireSource};
+use rsemu_core::wire::{Drive, Level, WireId, WireSource};
 
 use super::common::{self, Common};
 
@@ -209,6 +209,14 @@ pub static SYSINFO: Layout = Layout {
     gated: false,
 };
 
+// Separate stages let the net resolve competing external drivers and
+// report contention even if firmware enables both IO0 resistors.
+const PAD_PULLS: [(&str, u32, Drive); 3] = [
+    ("io0-pullup", 1, Drive::WeakHigh),
+    ("io0-pulldown", 2, Drive::WeakLow),
+    ("clk-pulldown", 1 << 5, Drive::WeakLow),
+];
+
 const IART_WAKEUP: u32 = 1 << 2;
 const WKUP_IART_EN: u32 = 1 << 8;
 
@@ -274,6 +282,7 @@ pub(super) struct Regs {
     common: Arc<Common>,
     values: Mutex<Vec<u32>>,
     parks: Mutex<Vec<(u32, WireSource)>>,
+    pulls: Mutex<Vec<(u32, Drive, WireSource)>>,
     /// Input levels are restored by their drivers. Only real start bits
     /// are latched in the saved STBY_STAT register.
     iart_rx_active: AtomicBool,
@@ -335,6 +344,25 @@ impl Regs {
         values.first().is_some_and(|v| v & 1 != 0)
     }
 
+    fn drive_pulls(&self) {
+        if self.layout.class != SYSINFO.class {
+            return;
+        }
+        let ctrl = self.value(self.index(0x0c).unwrap());
+        let pulls = self.pulls.lock().clone();
+        // Release first to avoid transient contention on direction changes.
+        for (mask, _, src) in &pulls {
+            if ctrl & mask == 0 {
+                src.drive(Drive::HiZ);
+            }
+        }
+        for (mask, drive, src) in pulls {
+            if ctrl & mask != 0 {
+                src.drive(drive);
+            }
+        }
+    }
+
     fn drive_parks(&self) {
         let Some(at) = self.layout.park.and_then(|o| self.index(o)) else {
             return;
@@ -357,6 +385,7 @@ impl Regs {
             }
         }
         self.drive_parks();
+        self.drive_pulls();
         if let Some(tree) = &self.tree {
             tree.configure(self.value(0), true);
         }
@@ -425,6 +454,9 @@ impl MemOps for Regs {
         {
             tree.configure(self.value(0), true);
         }
+        if offset == 0x0c {
+            self.drive_pulls();
+        }
         if self.layout.park == Some(offset) {
             self.drive_parks();
         }
@@ -467,6 +499,7 @@ impl RegFile {
                 layout.regs.iter().map(|s| s.reset).collect(),
             ),
             parks: Mutex::with_rank(LockRank::WIRE, Vec::new()),
+            pulls: Mutex::with_rank(LockRank::WIRE, Vec::new()),
             iart_rx_active: AtomicBool::new(false),
             standby: AtomicBool::new(false),
             wake: Mutex::with_rank(LockRank::WIRE, None),
@@ -550,6 +583,7 @@ impl Device for RegFile {
             }
         }
         self.regs.drive_parks();
+        self.regs.drive_pulls();
         if let Some(tree) = &self.regs.tree {
             tree.configure(self.regs.value(0), false);
         }
@@ -584,6 +618,12 @@ impl Device for RegFile {
             *self.regs.wake.lock() = Some(source);
             return Ok(());
         }
+        if self.regs.layout.class == SYSINFO.class
+            && let Some((_, mask, drive)) = PAD_PULLS.into_iter().find(|p| p.0 == port)
+        {
+            self.regs.pulls.lock().push((mask, drive, source));
+            return Ok(());
+        }
         if self.regs.layout.park.is_some()
             && let Some(bit) = port
                 .strip_prefix("park")
@@ -602,7 +642,9 @@ impl Device for RegFile {
     }
 
     fn announce(&self, port: &str) {
-        if port.starts_with("park") {
+        if PAD_PULLS.iter().any(|p| p.0 == port) {
+            self.regs.drive_pulls();
+        } else if port.starts_with("park") {
             self.regs.drive_parks();
         }
     }
@@ -778,6 +820,9 @@ pub fn schemas() -> Vec<ClassSchema> {
             }
             if layout.class == SYSINFO.class {
                 s = s.port("park6", PortDir::Out).port("park10", PortDir::Out);
+                for (port, _, _) in PAD_PULLS {
+                    s = s.port(port, PortDir::Out);
+                }
             } else if layout.park.is_some() {
                 for name in PARK_PORTS {
                     s = s.port(name, PortDir::Out);

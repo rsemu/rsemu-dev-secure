@@ -837,3 +837,60 @@ fn sram_safe_state_counts_from_the_faulting_load_across_step_boundaries() {
     };
     assert_eq!(run(false), run(true));
 }
+
+#[test]
+fn sysinfo_pulls_share_the_io0_net_with_the_card_output() {
+    let source = format!(
+        r#"{}
+        machine "contacts" {{
+            instance se = st31h320(link = "")
+            wire se.sysinfo.io0-pullup -> se.iart.io0-in {{ pull = "none" }}
+            wire se.sysinfo.io0-pulldown -> se.iart.io0-in
+            wire se.iart.io0-out -> se.iart.io0-in
+            wire se.sysinfo.clk-pulldown -> se.iart.clk-pad {{ pull = "none" }}
+        }}"#,
+        include_str!("../machines/st31h320-chip.machine")
+    );
+    let catalog = common::catalog();
+    let mut flash = vec![0xff; 0x100];
+    flash.extend(service_probe(&[]));
+    let options = catalog.build_options().with_media("st31-flash", flash);
+    let mut m =
+        rsemu_core::machine::build("contacts.machine", &source, catalog.registry(), &options)
+            .unwrap();
+    use rsemu_core::wire::Drive;
+    let clk = || {
+        m.nets().iter().find_map(|net| {
+            let pin = net
+                .sources()
+                .iter()
+                .find(|pin| pin.port == "clk-pulldown")?;
+            net.wire().drive_of(pin.id)
+        })
+    };
+    const PAD: u32 = 0x4000_288c;
+    const IO: u32 = 0x4000_2500;
+    const PARK: u32 = 0x4000_5594;
+    const ENABLE: u32 = 0x4000_2194;
+    set_word(&m, PARK, 0);
+    assert_eq!(word(&m, PAD), 0x21);
+    assert_eq!(word(&m, IO) & 1, 1);
+    assert_eq!(clk(), Some(Drive::WeakLow));
+    set_word(&m, PAD, 2);
+    assert_eq!(clk(), Some(Drive::HiZ));
+    assert_eq!(word(&m, IO) & 5, 0);
+    let save = m.save().unwrap();
+    set_word(&m, PAD, 1);
+    assert_eq!(word(&m, IO) & 5, 1);
+    set_word(&m, ENABLE, 4);
+    set_word(&m, IO, 0);
+    assert_eq!(word(&m, IO) & 5, 0);
+    set_word(&m, IO, 1);
+    assert_eq!(word(&m, IO) & 5, 1);
+    m.load(&save).unwrap();
+    assert_eq!(word(&m, IO) & 5, 0);
+    set_word(&m, 0x4000_2190, 1 << 8);
+    set_word(&m, PARK, 0);
+    assert_eq!(word(&m, PAD), 0x21);
+    assert_eq!(word(&m, IO) & 1, 1);
+}
