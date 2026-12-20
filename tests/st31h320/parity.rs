@@ -74,6 +74,7 @@ fn prior_snapshots_keep_live_ram_until_the_next_chip_reset() {
     // Before SEC covered SRAM, the ordinary ram region was mapped directly.
     // The machine compares that shape before running any device migrations.
     let chip = include_str!("../../machines/st31h320-chip.machine")
+        .replace("    alarm-source  = sec", "")
         .replace(", sram = sram", "")
         .replace("= sec.sram", "= sram");
     let source = format!("{chip}\nmachine \"legacy\" {{ instance se = st31h320() }}");
@@ -127,4 +128,15 @@ fn bulk_access_keeps_byte_granularity_for_parity() {
     assert_eq!(word(&m, ICR), 0);
     read(&m, RAM, Width::U8);
     assert_eq!(word(&m, ICR), PARITY);
+}
+
+#[test]
+fn a_parity_alarm_during_a_flash_copy_aborts_before_the_first_write() {
+    const DEST: u32 = 0x0010_0800;
+    for call in [(6, [RAM, 4, DEST]), (7, [RAM, DEST, 0])] {
+        let (mut m, _) = board_with(&service_probe(&[call]));
+        m.step_until(GlobalTime::from_nanos(10_000)).unwrap();
+        assert_ne!(word(&m, ICR) & PARITY, 0, "slot {}", call.0);
+        assert_eq!(word(&m, DEST), u32::MAX, "slot {}", call.0);
+    }
 }

@@ -108,6 +108,7 @@ use super::common;
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "st31.sec";
+pub(super) const ALARMS: ExportId = ExportId(0x8f32);
 const STATE_VERSION: u32 = 2;
 
 mod sram;
@@ -389,6 +390,9 @@ struct Regs {
     state: Mutex<State>,
     seed: Mutex<u64>,
     sram: Mutex<Option<sram::Sram>>,
+    // Used only to detect alarms within a synchronous bus operation. Unlike
+    // the sticky ICR bits this also distinguishes repeated alarms.
+    alarms: Arc<AtomicU64>,
     chip_rst: Mutex<Option<WireSource>>,
     cpu_reset: Mutex<Option<WireSource>>,
     nmi: Mutex<Option<WireSource>>,
@@ -539,6 +543,7 @@ impl Regs {
 
     /// A security event from outside: `cause` is its `SEC_ICR` bit.
     fn event(&self, cause: u32) {
+        self.alarms.fetch_add(1, Ordering::Relaxed);
         let mut fx = Effects::default();
         {
             let mut st = self.state.lock();
@@ -825,6 +830,7 @@ impl Sec {
             lazy: LazyLink::new(),
             tick: AtomicU64::new(0),
             next_event: AtomicU64::new(u64::MAX),
+            alarms: Arc::new(AtomicU64::new(0)),
             meter: Arc::new(EntropyMeter::new()),
         });
         let region = Arc::new(Region::io(
@@ -1021,6 +1027,9 @@ impl Device for Sec {
     }
 
     fn export(&self, which: ExportId) -> Option<Export> {
+        if which == ALARMS {
+            return Some(Export::Opaque(self.regs.alarms.clone()));
+        }
         self.regs.meter.answer(which)
     }
 

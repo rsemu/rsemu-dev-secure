@@ -62,6 +62,7 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
     space         = mem
     sys-image     = sys
     signature     = cs
+    alarm-source  = sec
     part          = "sc000"
     priority-bits = 2
     irq-lines     = 9

@@ -73,7 +73,7 @@ use rsemu_core::props::{Props, ValueKind};
 use rsemu_core::sched::{Budget, Consumed, TickCursor};
 use rsemu_core::space::MemAttrs;
 use rsemu_core::state::{ChunkReader, ChunkWriter, Source as _};
-use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::sync::{AtomicU64, LockRank, Mutex, Ordering};
 use rsemu_core::value::Width;
 use rsemu_core::wire::{WireId, WireSource};
 use rsemu_cpu_arm::v7m::ArmV7m;
@@ -108,6 +108,8 @@ pub struct Core {
     driver: Mutex<Driver>,
     synthetic_table: bool,
     signature: Option<alloc::string::String>,
+    security: Option<alloc::string::String>,
+    alarms: Mutex<Option<Arc<AtomicU64>>>,
 }
 
 impl Core {
@@ -122,6 +124,7 @@ impl Core {
         let mut arm = props.clone();
         arm.remove("sys-image");
         arm.remove("signature");
+        arm.remove("alarm-source");
         let synthetic_table = props
             .reader()
             .optional_media("sys-image")?
@@ -129,6 +132,11 @@ impl Core {
         Ok(Core {
             inner: Arc::new(ArmV7m::from_props(&arm)?),
             synthetic_table,
+            security: props
+                .reader()
+                .optional_link("alarm-source")?
+                .map(|link| link.as_str().into()),
+            alarms: Mutex::with_rank(LockRank::DEVICE, None),
             signature: props
                 .reader()
                 .optional_link("signature")?
@@ -266,9 +274,24 @@ impl Core {
         let bytes: Vec<u8> = match src {
             Source::Bytes(b) => b,
             Source::Memory(0) => alloc::vec![0; len as usize],
-            Source::Memory(at) => (0..len)
-                .map(|i| self.read(at.wrapping_add(i), Width::U8).unwrap_or(0) as u8)
-                .collect(),
+            Source::Memory(at) => {
+                // SEC can signal a reset or NMI while completing the read
+                // with zero on the bus. Never send those bytes to flash.
+                let alarms = self.alarms.lock().clone();
+                let count = || alarms.as_ref().map(|a| a.load(Ordering::Relaxed));
+                let before = count();
+                let mut data = Vec::with_capacity(len as usize);
+                for i in 0..len {
+                    let Some(byte) = self.read(at.wrapping_add(i), Width::U8) else {
+                        return 0x80;
+                    };
+                    if count() != before {
+                        return 0x80;
+                    }
+                    data.push(byte as u8);
+                }
+                data
+            }
         };
         // Use chained page mode for whole pages. A leading or trailing
         // partial page is ordinary byte programming.
@@ -373,6 +396,9 @@ impl Device for Core {
 impl Instance for Core {
     fn bind(&self, ctx: &BindCtx<'_>) -> Result<()> {
         self.inner.bind(ctx)?;
+        if let Some(name) = &self.security {
+            *self.alarms.lock() = Some(ctx.export_as::<AtomicU64>(name, super::sec::ALARMS)?);
+        }
         if let Some(name) = &self.signature {
             let observer =
                 ctx.export_as::<super::regfile::Regs>(name, super::regfile::SIGNATURE)?;
@@ -388,6 +414,12 @@ pub static CLASS: DeviceClass = DeviceClass {
     version: 2,
     summary: "ST31 SC000 core: cpu.arm.v7m with the stand-in vendor entry points serviced in Rust",
     properties: &[
+        PropertySpec {
+            name: "alarm-source",
+            kind: ValueKind::Link,
+            required: false,
+            summary: "ST31 security controller reporting alarms to flash services",
+        },
         PropertySpec {
             name: "signature",
             kind: ValueKind::Link,
@@ -444,6 +476,7 @@ pub fn schema() -> ClassSchema {
     s.class = alloc::string::String::from(CLASS_NAME);
     s.prop(PropSchema::new("sys-image", ValueKind::Media))
         .prop(PropSchema::new("signature", ValueKind::Link))
+        .prop(PropSchema::new("alarm-source", ValueKind::Link))
 }
 
 #[cfg(test)]
