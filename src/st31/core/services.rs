@@ -13,11 +13,13 @@ const RAM_END: u32 = RAM_START + 10 * 1024;
 const SYS: u32 = 0x0080_0000;
 const FSTAT: u32 = FCTL as u32 + 4;
 const FCFG: u32 = FCTL as u32 + 8;
+pub(super) const BUSY: u32 = 0x20;
 const REFUSED: u32 = 0x80;
 const INFO_BYTES: usize = 0x70;
 
 /// The flash driver's own state. It lives outside the guest's RAM in the
-/// stand-in. Flash operations are synchronous, so no delay callback fires.
+/// stand-in. Program and erase wait in the synthetic system area. The
+/// configured delay callback is retained but never invoked.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Driver {
     profile: u8,
@@ -120,7 +122,7 @@ impl Core {
     pub(super) fn flash_status(&self) -> u32 {
         match self.read(FSTAT, Width::U32) {
             Some(s) if s & 0x40 != 0 => s & 0x288,
-            Some(_) => 0x20,
+            Some(_) => BUSY,
             None => REFUSED,
         }
     }

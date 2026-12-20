@@ -4,7 +4,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use rsemu_core::clock::{ClockControl, DomainId};
+use rsemu_core::clock::{ClockControl, DomainId, Rational};
 use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
 
 use super::nvm::ZERO_WAIT_HZ;
@@ -66,6 +66,14 @@ impl Tree {
                 4000,
             ),
         }
+    }
+
+    /// The same selected frequency used to clock the NVM domain.
+    pub(super) fn cpu_rate(&self) -> Rational {
+        let Ratio(n, d) = self.ratio(self.state.lock().ctrl, 0);
+        Rational::integer(self.autorun)
+            .checked_scale(n, d)
+            .expect("both clock inputs fit in 32 bits")
     }
 
     fn wait(&self, ctrl: u32) -> bool {

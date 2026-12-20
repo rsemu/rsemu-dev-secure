@@ -17,7 +17,8 @@
 //! its fetch and branch cycles. The service runs here in Rust against the
 //! core's registers and the machine's bus. Execution continues in the same
 //! budget at the caller (`lr`) with the result in `r0`, or at user code for
-//! the reset entry.
+//! the reset entry. A busy program or erase service first polls the
+//! controller in the stand-in system area.
 //!
 //! A status wait with no matching bit stays at its branch until a later
 //! budget. Interrupts can still preempt the wait. Other instructions at
@@ -166,9 +167,15 @@ impl Core {
             return;
         }
         let r = |n: u8| self.inner.reg(n);
-        let Some(status) = self.os_service((pc - SLOTS) / 4, [r(0), r(1), r(2)]) else {
+        let slot = (pc - SLOTS) / 4;
+        let Some(status) = self.os_service(slot, [r(0), r(1), r(2)]) else {
             return;
         };
+        if (3..=9).contains(&slot) && status == services::BUSY {
+            self.inner
+                .set_pc(0x0080_0000 + super::sysarea::FLASH_WAIT_AT as u32);
+            return;
+        }
         self.inner.set_reg(0, status);
         self.inner.set_pc(self.inner.reg(14) & !1);
     }
@@ -216,6 +223,8 @@ impl Core {
     }
 
     fn program(&self, src: Source, len: u32, dst: u32) -> u32 {
+        use super::nvm::{FCTL_CHAIN, FCTL_PROGRAM, PAGE};
+
         if !Core::writable_flash(dst, len) {
             return 0x80;
         }
@@ -226,9 +235,24 @@ impl Core {
                 .map(|i| self.read(at.wrapping_add(i), Width::U8).unwrap_or(0) as u8)
                 .collect(),
         };
-        self.write(FCTL, Width::U32, 1);
-        for (i, b) in bytes.iter().enumerate() {
-            self.write(u64::from(dst) + i as u64, Width::U8, u32::from(*b));
+        // Use chained page mode for whole pages. A leading or trailing
+        // partial page is ordinary byte programming.
+        let mut at = u64::from(dst);
+        let mut rest = bytes.as_slice();
+        while !rest.is_empty() {
+            let room = PAGE - at % PAGE;
+            let count = rest.len().min(room as usize);
+            let mode = if count == PAGE as usize {
+                FCTL_PROGRAM | FCTL_CHAIN
+            } else {
+                FCTL_PROGRAM
+            };
+            self.write(FCTL, Width::U32, mode);
+            for &byte in &rest[..count] {
+                self.write(at, Width::U8, u32::from(byte));
+                at += 1;
+            }
+            rest = &rest[count..];
         }
         self.write(FCTL, Width::U32, 0);
         self.flash_status()

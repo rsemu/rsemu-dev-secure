@@ -46,8 +46,10 @@
 //! * a store with neither is not a flash operation: it is reported as a bad
 //!   address. (What silicon does is unknown; the ROM never does it.)
 //!
-//! Operations complete at once, so `FSTAT[6]` always reads 1 and the ROM's
-//! wait callback returns on its first poll. No interrupt is raised: the ROM
+//! Accepted stores change the array immediately. With a clock attached,
+//! `FSTAT[6]` stays low for the combined program or erase time. Successive
+//! stores extend that interval. Debug writes and rejected operations cost
+//! no time. Sector erases remain synchronous. No interrupt is raised: the ROM
 //! masks IRQ 4 around every operation, and firmware has been seen to treat
 //! any unexpected interrupt as fatal. The sector scan sets
 //! `FSTAT[5]` ("done, clean") when started and is acknowledged by `FSOP[0]`.
@@ -74,11 +76,13 @@
 //! The first two user pages support one-way programming. Erasing any unit
 //! that covers them raises the NVM protection event and leaves it intact.
 //! The sector mapping of `NVM_PROTECT` remains unknown for this part.
-//! Encryption, EDC, wear, program timing and erase timing are unmodelled.
+//! Encryption, EDC and wear are unmodelled.
 //!
 //! # Loader door
 //!
 //! A debug write to an array is a direct poke, as rsemu's `st.flash` does.
+
+mod timing;
 
 use ::core::fmt;
 use alloc::boxed::Box;
@@ -100,11 +104,12 @@ use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
 use rsemu_core::value::{Endian, Width};
 use rsemu_core::wire::{WireId, WireSource};
 
-use super::common::{self, Common, Lazy};
+use super::common::{self, Common, OperationClock};
+use timing::Timing;
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "st31.nvm";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 /// Approximate upper limit for single-cycle ST31 flash reads.
 pub(super) const ZERO_WAIT_HZ: u64 = 15_000_000;
@@ -123,9 +128,11 @@ pub const OTP_BYTES: u64 = 0x80;
 pub(super) const USER_OTP_BYTES: u32 = 128;
 /// A page.
 pub const PAGE: u64 = 64;
+const BLOCK: u64 = 4 * PAGE;
 
-const FCTL_PROGRAM: u32 = 1 << 0;
+pub(super) const FCTL_PROGRAM: u32 = 1 << 0;
 const FCTL_ERASE: u32 = 1 << 1;
+pub(super) const FCTL_CHAIN: u32 = 1 << 3;
 const FCTL_BLOCK: u32 = 1 << 4;
 const FSTAT_READY: u32 = 1 << 6;
 const FSTAT_W0C: u32 = 0x3a8;
@@ -158,12 +165,18 @@ impl Default for State {
     }
 }
 
+enum Operation {
+    Erase { base: u64, len: u64 },
+    Program { page: bool },
+}
+
 struct Shared {
     common: Arc<Common>,
     state: Mutex<State>,
     flash: Arc<RamStore>,
     sys: Arc<RomStore>,
-    read_clock: Option<Lazy>,
+    clock: OperationClock,
+    timing: Timing,
     wait: Arc<AtomicBool>,
     otp: Mutex<Vec<u8>>,
     /// The NVM-protect event output.
@@ -171,14 +184,11 @@ struct Shared {
 }
 
 impl Shared {
-    /// Only the reader waits. The arrays have no countdown or pending
-    /// operation, so the scheduler's reader position suffices even when
-    /// two masters share a crystal.
+    /// The read wait charges only the reader, independently of FSTAT.
     fn wait_for_read(&self, attrs: MemAttrs) {
         if !attrs.debug
             && self.wait.load(Ordering::Relaxed)
-            && let Some(clock) = &self.read_clock
-            && let Some(handle) = clock.link.handle()
+            && let Some(handle) = self.clock.lazy.link.handle()
         {
             let now = handle.reader_tick(attrs.requester.0);
             handle.stall_requester(attrs.requester.0, now.saturating_add(1));
@@ -226,32 +236,70 @@ impl fmt::Debug for Shared {
 }
 
 impl Shared {
-    /// What a store at `offset` of an array of `len` bytes does, given the
-    /// controller's mode: `Some((base, len))` to erase, `None` to program,
-    /// `Err` when it is no flash operation at all.
-    fn mode(&self, offset: u64) -> ::core::result::Result<Option<(u64, u64)>, ()> {
+    fn reset(&self) {
+        let mut st = self.state.lock();
+        *st = State::default();
+        self.clock.cancel();
+    }
+
+    /// Account for accepted stores in order, even if the previous
+    /// operation has yet to finish. A writer on a shared crystal may be
+    /// ahead of the domain. Its position is a lower bound on the start.
+    fn queue(&self, attrs: MemAttrs, cycles: u64) {
+        if !self.clock.clocked() || cycles == 0 {
+            return;
+        }
+        let writer = self.clock.lazy.sync(attrs);
+        {
+            let _guard = self.state.lock();
+            let now = self.clock.lazy.tick();
+            let start = self
+                .clock
+                .lazy
+                .next()
+                .unwrap_or(now)
+                .max(writer.unwrap_or(now));
+            self.clock.schedule((start - now).saturating_add(cycles));
+        }
+        self.clock.lazy.settle();
+    }
+
+    /// A store is a command only while a program or erase mode is set.
+    fn mode(&self, offset: u64) -> Option<Operation> {
         let st = self.state.lock();
         if st.fctl & FCTL_ERASE != 0 {
-            let unit = if st.faux & FAUX_SECTOR != 0 {
+            let len = if st.faux & FAUX_SECTOR != 0 {
                 0x8000
             } else if st.fctl & FCTL_BLOCK != 0 {
-                0x100
+                BLOCK
             } else {
                 PAGE
             };
-            Ok(Some((offset & !(unit - 1), unit)))
+            Some(Operation::Erase {
+                base: offset & !(len - 1),
+                len,
+            })
         } else if st.fctl & FCTL_PROGRAM != 0 {
-            Ok(None)
+            Some(Operation::Program {
+                page: st.fctl & FCTL_CHAIN != 0,
+            })
         } else {
-            Err(())
+            None
         }
     }
 
-    fn read_reg(&self, offset: u64) -> Option<u32> {
+    fn read_reg(&self, offset: u64, reader: Option<u64>) -> Option<u32> {
         let st = self.state.lock();
         Some(match offset {
             0x00 => st.fctl,
-            0x04 => st.fstat | FSTAT_READY,
+            0x04 => {
+                let at = reader.unwrap_or_else(|| self.clock.lazy.tick());
+                if self.clock.lazy.next().is_some_and(|end| at < end) {
+                    st.fstat & !FSTAT_READY
+                } else {
+                    st.fstat | FSTAT_READY
+                }
+            }
             0x08 => st.fcfg,
             0x0c => st.protect,
             0x10 => st.fsop,
@@ -301,13 +349,23 @@ impl MemOps for Regs {
             dst.fill(0);
             return Ok(());
         }
-        match self.0.read_reg(offset) {
+        let sync = offset == 4 && !attrs.debug && self.0.clock.clocked();
+        let reader = if sync {
+            self.0.clock.lazy.sync(attrs)
+        } else {
+            None
+        };
+        let result = match self.0.read_reg(offset, reader) {
             Some(v) => {
                 common::put(dst, v);
                 Ok(())
             }
             None => self.0.common.refuse(Some(dst), attrs),
+        };
+        if sync {
+            self.0.clock.lazy.settle();
         }
+        result
     }
 
     fn write(&self, offset: u64, src: &[u8], attrs: MemAttrs) -> MemResult {
@@ -389,23 +447,27 @@ impl MemOps for Program {
             return self.0.flash.write_at(offset, src);
         }
         match self.0.mode(offset) {
-            Ok(Some((base, _))) if base < u64::from(USER_OTP_BYTES) => {
+            Some(Operation::Erase { base, .. }) if base < u64::from(USER_OTP_BYTES) => {
                 self.0.protect_error();
                 Ok(())
             }
-            Ok(Some((base, len))) => {
-                let len = len.min(FLASH_BYTES - base);
-                self.0.flash.fill(base, len, 0xff)
+            Some(Operation::Erase { base, len }) => {
+                self.0.flash.fill(base, len.min(FLASH_BYTES - base), 0xff)?;
+                self.0.queue(attrs, self.0.timing.erase(len));
+                Ok(())
             }
-            Ok(None) => {
+            Some(Operation::Program { page }) => {
                 let mut cur = alloc::vec![0u8; src.len()];
                 self.0.flash.read_at(offset, &mut cur)?;
                 for (c, s) in cur.iter_mut().zip(src) {
                     *c &= *s;
                 }
-                self.0.flash.write_at(offset, &cur)
+                self.0.flash.write_at(offset, &cur)?;
+                self.0
+                    .queue(attrs, self.0.timing.program(page, offset, src.len()));
+                Ok(())
             }
-            Err(()) => self.0.common.refuse(None, attrs),
+            None => self.0.common.refuse(None, attrs),
         }
     }
 
@@ -438,10 +500,13 @@ impl MemOps for Otp {
         match (attrs.debug, mode) {
             (true, _) => otp[at..at + src.len()].copy_from_slice(src),
             // One-time: programming clears bits, nothing erases.
-            (false, Ok(None)) => {
+            (false, Some(Operation::Program { page })) => {
                 for (c, s) in otp[at..at + src.len()].iter_mut().zip(src) {
                     *c &= *s;
                 }
+                drop(otp);
+                self.0
+                    .queue(attrs, self.0.timing.program(page, offset, src.len()));
             }
             _ => {
                 drop(otp);
@@ -513,6 +578,7 @@ impl Nvm {
             .optional_link("clk-gen")?
             .map(|l| alloc::string::String::from(l.as_str()));
         let cpu_hz = r.or_range("cpu-hz", ZERO_WAIT_HZ, 1..=u64::MAX)?;
+        let timing = Timing::new(&mut r)?;
         r.finish()?;
         let sys = match sys {
             Some(image) => image.to_vec(),
@@ -523,6 +589,7 @@ impl Nvm {
             &sys,
             otp.as_deref(),
             generator.is_some() || cpu_hz > ZERO_WAIT_HZ,
+            timing,
         )?;
         nvm.generator = generator;
         Ok(nvm)
@@ -534,7 +601,13 @@ impl Nvm {
     ///
     /// An image larger than its array, or a system image that is not 28 KiB.
     pub fn build(flash: Option<&[u8]>, sys: &[u8], otp: Option<&[u8]>) -> Result<Nvm> {
-        Self::build_arrays(flash, sys, otp, false)
+        Self::build_arrays(
+            flash,
+            sys,
+            otp,
+            false,
+            Timing::new(&mut Props::new().reader())?,
+        )
     }
 
     fn build_arrays(
@@ -542,6 +615,7 @@ impl Nvm {
         sys: &[u8],
         otp: Option<&[u8]>,
         wait: bool,
+        timing: Timing,
     ) -> Result<Nvm> {
         if sys.len() as u64 != SYS_BYTES {
             return Err(Error::Property(alloc::format!(
@@ -578,7 +652,8 @@ impl Nvm {
             state: Mutex::with_rank(LockRank::DEVICE, State::default()),
             flash: Arc::clone(&store),
             sys: Arc::new(RomStore::from_slice(sys)),
-            read_clock: wait.then(Lazy::new),
+            clock: OperationClock::default(),
+            timing,
             wait: Arc::new(AtomicBool::new(wait)),
             otp: Mutex::with_rank(LockRank::DEVICE, otp_bytes),
             nvm_err: Mutex::with_rank(LockRank::WIRE, None),
@@ -678,23 +753,24 @@ impl Device for Nvm {
     }
 
     fn is_lazy(&self) -> bool {
-        self.shared.read_clock.is_some()
+        self.shared.clock.clocked() || self.shared.wait.load(Ordering::Relaxed)
     }
 
     fn attach_lazy(&self, handle: LazyHandle) {
-        if let Some(clock) = &self.shared.read_clock {
-            clock.attach(handle);
-        }
+        self.shared.clock.lazy.attach(handle);
     }
 
     fn current_tick(&self) -> u64 {
-        self.shared.read_clock.as_ref().map_or(0, Lazy::tick)
+        self.shared.clock.lazy.tick()
+    }
+
+    fn next_event_tick(&self) -> Option<u64> {
+        self.shared.clock.lazy.next()
     }
 
     fn advance_to(&self, tick: u64) {
-        if let Some(clock) = &self.shared.read_clock {
-            clock.publish(tick, None);
-        }
+        let _guard = self.shared.state.lock();
+        self.shared.clock.advance(tick);
     }
 
     fn quiet_between_events(&self) -> bool {
@@ -704,7 +780,7 @@ impl Device for Nvm {
     fn reset(&self, _kind: ResetKind) {
         // The arrays are non-volatile; the controller, NVM_PROTECT included
         // (POR/RST 0x0000 in the register map), goes back to its reset state.
-        *self.shared.state.lock() = State::default();
+        self.shared.reset();
     }
 
     fn save(&self, w: &mut ChunkWriter<'_>) -> Result<()> {
@@ -715,7 +791,8 @@ impl Device for Nvm {
             w.write_u32(v)?;
         }
         w.write_bytes(&self.flash_bytes())?;
-        w.write_bytes(&self.shared.otp.lock())
+        w.write_bytes(&self.shared.otp.lock())?;
+        self.shared.clock.save(w)
     }
 
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
@@ -735,17 +812,13 @@ impl Device for Nvm {
                 "snapshot has an ST31 NVM of the wrong size".into(),
             ));
         }
+        self.shared.clock.load(r)?;
         self.shared
             .flash
             .write_at(0, flash)
             .map_err(|_| Error::State("flash".into()))?;
         self.shared.otp.lock().copy_from_slice(otp);
         *self.shared.state.lock() = st;
-        // No operation survives the access. Only the CPU carries cycle
-        // debt, and the scheduler supplies the next reader's position.
-        if let Some(clock) = &self.shared.read_clock {
-            clock.publish(0, None);
-        }
         Ok(())
     }
 
@@ -777,7 +850,9 @@ impl Device for Nvm {
             sources,
             Some(Arc::new(move |high| {
                 if high && let Some(shared) = weak.upgrade() {
-                    *shared.state.lock() = State::default();
+                    shared.clock.lazy.sync_marked();
+                    shared.reset();
+                    shared.clock.lazy.settle();
                 }
             })),
         )
@@ -786,10 +861,21 @@ impl Device for Nvm {
 
 impl Instance for Nvm {
     fn bind(&self, ctx: &rsemu_core::machine::BindCtx<'_>) -> Result<()> {
-        if let Some(name) = &self.generator {
+        let tree = if let Some(name) = &self.generator {
             let tree = ctx
                 .export_as::<super::clocks::Tree>(name, rsemu_core::device::ExportId::CLOCK_TREE)?;
             tree.attach_flash(self.shared.wait.clone());
+            Some(tree)
+        } else {
+            None
+        };
+        if let Some(domain) = ctx.domain() {
+            let rate = ctx
+                .clocks()
+                .domain_frequency(domain)
+                .map_err(|e| Error::Property(alloc::format!("NVM clock: {e}")))?;
+            self.shared.timing.set_rate(rate, tree);
+            self.shared.clock.set_clocked(true);
         }
         Ok(())
     }
@@ -812,6 +898,30 @@ pub static CLASS: DeviceClass = DeviceClass {
             kind: ValueKind::Uint,
             required: false,
             summary: "CPU frequency in Hz, one extra flash read cycle above 15 MHz (use the CPU clock, no wait if omitted)",
+        },
+        PropertySpec {
+            name: "byte-program-us",
+            kind: ValueKind::Uint,
+            required: false,
+            summary: "program time per byte in microseconds (default 10)",
+        },
+        PropertySpec {
+            name: "page-program-us",
+            kind: ValueKind::Uint,
+            required: false,
+            summary: "program time for a full chained page in microseconds (default 530)",
+        },
+        PropertySpec {
+            name: "page-erase-us",
+            kind: ValueKind::Uint,
+            required: false,
+            summary: "erase time for one page in microseconds (default 1650)",
+        },
+        PropertySpec {
+            name: "block-erase-us",
+            kind: ValueKind::Uint,
+            required: false,
+            summary: "erase time for four pages in microseconds (default 2800)",
         },
         PropertySpec {
             name: "image",
@@ -866,6 +976,10 @@ pub fn schema() -> ClassSchema {
         ClassSchema::new(CLASS_NAME)
             .prop(PropSchema::new("clk-gen", ValueKind::Link))
             .prop(PropSchema::new("cpu-hz", ValueKind::Uint).range(1, u64::MAX))
+            .prop(PropSchema::new("byte-program-us", ValueKind::Uint).range(0, u64::from(u32::MAX)))
+            .prop(PropSchema::new("page-program-us", ValueKind::Uint).range(0, u64::from(u32::MAX)))
+            .prop(PropSchema::new("page-erase-us", ValueKind::Uint).range(0, u64::from(u32::MAX)))
+            .prop(PropSchema::new("block-erase-us", ValueKind::Uint).range(0, u64::from(u32::MAX)))
             .prop(PropSchema::new("image", ValueKind::Media))
             .prop(PropSchema::new("sys-image", ValueKind::Media))
             .prop(PropSchema::new("seed", ValueKind::Uint))
@@ -884,6 +998,7 @@ pub fn schema() -> ClassSchema {
 
 #[cfg(test)]
 mod tests {
+    mod timing;
     use super::*;
     use rsemu_core::clock::{ClockForest, Rational};
     use rsemu_core::props::Value;
@@ -1058,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn fstat_is_always_ready_and_its_errors_clear_on_zero() {
+    fn unclocked_fstat_is_ready_and_its_errors_clear_on_zero() {
         let n = nvm();
         let regs = Regs(Arc::clone(&n.shared));
         let mut b = [0u8; 4];

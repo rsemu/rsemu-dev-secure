@@ -402,7 +402,7 @@ fn idle_service_sleeps_until_io_and_leaves_unread_input_alone() {
 
 #[test]
 fn flash_services_respect_the_reserved_prefix_and_whole_erase_units() {
-    let m = services(&[
+    let mut m = services(&[
         (9, [0, 0x0010_007f, 0]),
         (3, [0x0010_007f, 0, 0]),
         (4, [0x0010_00ff, 0, 0]),
@@ -410,12 +410,95 @@ fn flash_services_respect_the_reserved_prefix_and_whole_erase_units() {
         (8, [0x1234_5678, 0x0010_0080, 0]),
         (8, [0, 0x0014_fffe, 0]),
     ]);
+    // The first quantum ends when programming finishes. Resume the
+    // caller to collect its status and the final invalid-word result.
+    m.step_until(GlobalTime::from_nanos(1_000_000)).unwrap();
     for (i, result) in [0x80, 0x80, 0x80, 0x80, 0, 0x80].into_iter().enumerate() {
         assert_eq!(word(&m, 0x2000_1000 + 4 * i as u32), result);
     }
     assert_eq!(word(&m, 0x0010_007c), u32::MAX);
     assert_eq!(word(&m, 0x0010_0080), 0x1234_5678);
     assert_eq!(word(&m, 0x0014_fffc), u32::MAX);
+}
+
+#[test]
+fn flash_services_wait_for_completion_and_resume_across_snapshots() {
+    const FSTAT: u32 = 0x4000_2404;
+    const DEST: u32 = 0x0010_0800;
+    for (slot, args, us) in [
+        (7, [0, DEST, 0], 530),      // zero a full page
+        (6, [0, 66, DEST - 1], 550), // one byte on either side of a full page
+        (3, [DEST, 0, 0], 1650),
+        (4, [DEST, 0, 0], 2800),
+    ] {
+        let program = service_probe(&[(slot, args), (22, [0; 3])]);
+        let (mut m, _) = board_with(&program);
+        let erase = matches!(slot, 3 | 4);
+        if erase {
+            m.space("se.mem")
+                .unwrap()
+                .write(DEST.into(), Width::U32, 0, MemAttrs::DEBUG)
+                .unwrap();
+        }
+        m.step_until(GlobalTime::from_nanos(50_000)).unwrap();
+        assert_eq!(word(&m, FSTAT), 1, "slot {slot} did not launch");
+        assert_eq!(word(&m, DEST), if erase { u32::MAX } else { 0 });
+        if slot == 6 {
+            assert_eq!(word(&m, DEST - 4), 0x00ff_ffff);
+            assert_eq!(word(&m, DEST + 64), 0xffff_ff00);
+        }
+        let snapshot = m.save().unwrap();
+        let mut end = None;
+        for _ in 0..2 {
+            m.step_until(GlobalTime::from_nanos((us - 10) * 1000))
+                .unwrap();
+            assert_eq!(word(&m, FSTAT), 1);
+            assert_eq!(word(&m, 0x2000_1004), 0, "returned too early");
+            m.step_until(GlobalTime::from_nanos((us + 15) * 1000))
+                .unwrap();
+            assert_eq!(word(&m, FSTAT), 0x41);
+            assert_eq!(word(&m, 0x2000_1000), 0, "program/erase status");
+            assert_eq!(word(&m, 0x2000_1004), 112, "caller did not resume");
+            let hash = m.state_hash().unwrap();
+            assert_eq!(*end.get_or_insert(hash), hash);
+            m.load(&snapshot).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_direct_flash_command_uses_the_selected_clock_and_releases_a_wait_slot() {
+    const FCTL: u32 = 0x4000_2400;
+    const DEST: u32 = 0x0010_0800;
+    // Wait until the host's store has cleared FSTAT.READY. Then
+    // enter the synthetic wait slot with READY as its mask.
+    let mut code = Vec::new();
+    for op in [
+        0x4c02u16, // ldr r4, =FSTAT
+        0x6825,    // poll: ldr r5, [r4]
+        0x066d,    // lsls r5, r5, #25
+        0xd4fc,    // bmi poll
+        0xe002, 0xbf00, // skip literal
+    ] {
+        code.extend(op.to_le_bytes());
+    }
+    code.extend((FCTL + 4).to_le_bytes());
+    code.extend(service_probe(&[(17, [0x40, 0, 0]), (22, [0; 3])]));
+    let (mut m, _) = board_with(&code);
+    m.step_until(GlobalTime::from_nanos(5_000)).unwrap();
+    set_word(&m, 0x4000_5580, 0x100); // switch to the 7.5 MHz external clock
+    m.step_until(GlobalTime::from_nanos(10_000)).unwrap();
+    set_word(&m, FCTL, 1);
+    set_word(&m, DEST, 0x0123_4567);
+    set_word(&m, FCTL, 0);
+    assert_eq!(word(&m, FCTL + 4), 1);
+    m.step_until(GlobalTime::from_nanos(49_000)).unwrap();
+    assert_eq!(word(&m, FCTL + 4), 1);
+    assert_eq!(word(&m, 0x2000_1004), 0);
+    m.step_until(GlobalTime::from_nanos(51_000)).unwrap();
+    assert_eq!(word(&m, FCTL + 4), 0x41);
+    m.step_until(GlobalTime::from_nanos(70_000)).unwrap();
+    assert_eq!(word(&m, 0x2000_1004), 112);
 }
 
 #[test]

@@ -15,6 +15,8 @@
 //! * **The service table** (`0x0080_6E90`, 25 four-byte slots): `b .; nop`
 //!   invokes the handlers in [`st31.core`](super::core). The idle hook
 //!   branches to a short Thumb routine so the core executes WFE itself.
+//!   The program and erase handlers return through a Thumb status poll
+//!   if the controller is busy.
 //! * Everything else is erased (`0xFF`).
 
 use alloc::vec::Vec;
@@ -55,6 +57,22 @@ const IDLE: &[u16] = &[
     0xed10, 0xe000, // SCR
 ];
 
+/// Finish a program or erase service without replaying its stores. The
+/// guest's PC and LR carry this wait across preemption and snapshots.
+pub(super) const FLASH_WAIT_AT: usize = 0x6f80;
+const FLASH_WAIT: &[u16] = &[
+    0x4903, // ldr r1, =FSTAT
+    0x6808, // poll: ldr r0, [r1]
+    0x0642, // lsls r2, r0, #25 (ready to N)
+    0xd5fc, // bpl poll
+    0x4902, // ldr r1, =error mask
+    0x4008, // ands r0, r1
+    0x4770, // bx lr
+    0xbf00, // align
+    0x2404, 0x4000, // FSTAT
+    0x0288, 0, // error mask
+];
+
 /// The 28 KiB area for a board seeded with `seed`.
 #[must_use]
 pub fn build(seed: u64) -> Vec<u8> {
@@ -80,8 +98,10 @@ pub fn build(seed: u64) -> Vec<u8> {
     let slot = TABLE_AT + 4 * 21;
     let branch = 0xe000u16 | ((IDLE_AT - slot - 4) / 2) as u16;
     area[slot..slot + 2].copy_from_slice(&branch.to_le_bytes());
-    for (dst, op) in area[IDLE_AT..].as_chunks_mut::<2>().0.iter_mut().zip(IDLE) {
-        dst.copy_from_slice(&op.to_le_bytes());
+    for (at, code) in [(IDLE_AT, IDLE), (FLASH_WAIT_AT, FLASH_WAIT)] {
+        for (dst, op) in area[at..].as_chunks_mut::<2>().0.iter_mut().zip(code) {
+            dst.copy_from_slice(&op.to_le_bytes());
+        }
     }
     area
 }
