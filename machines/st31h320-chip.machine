@@ -18,7 +18,7 @@
 # * **Boot.** The ROM vector table at 0 sends reset into the unreadable part
 #   of the boot ROM; `rom.hidden` holds only a `b .` there, and `st31.core`
 #   does the boot's work in Rust and enters user flash at 0x0010_0100
-#   (src/dev/st31/core.rs). After power-on the chip waits for RST high.
+#   (src/st31/core.rs). After power-on the chip waits for RST high.
 # * **Bad addresses** reset the chip rather than fault the core: every block
 #   pulses `addr-err` into `sec`, and `sec.trap` sits under the whole map at
 #   priority -1 to catch everything nothing else decodes.
@@ -28,15 +28,15 @@
 #   AutoRun whatever CLK_CTRL says), standby's power saving (it stops the
 #   clocks and nothing more), RAM parity and scrambling,
 #   flash encryption/EDC, the environmental sensors, the code signature's
-#   CRC, and the crypto engines' timing (they finish at once).
+#   CRC, and NESCRYPT timing.
 #
 # Arguments:
 #
 #   rom (default "st31-rom?"): media slot with the readable boot ROM, 0x0-0x37FF;
-#     optional: without it a stand-in vector table (src/dev/st31/rom.rs)
+#     optional: without it a stand-in vector table (src/st31/rom.rs)
 #   flash (default "st31-flash"): media slot with user flash, 0x0010_0000-0x0014_FFFF
 #   sys (default "st31-sys?"): media slot with the vendor area/system flash,
-#     0x0080_0000-0x0080_6FFF; optional: without it src/dev/st31/sysarea.rs
+#     0x0080_0000-0x0080_6FFF; optional: without it src/st31/sysarea.rs
 #     stands in (traceability data and the flash services firmware calls)
 #   link (default "iso7816"): the uart link IO0 is on
 #   side (default "b"): which end of it
@@ -60,6 +60,7 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
   object cpu "st31.core" {
     clock         = cpuclk
     space         = mem
+    sys-image     = sys
     part          = "sc000"
     priority-bits = 2
     irq-lines     = 9

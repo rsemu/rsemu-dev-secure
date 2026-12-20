@@ -59,11 +59,11 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use rsemu_core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
 use rsemu_core::error::Result;
-use rsemu_core::machine::validate::ClassSchema;
+use rsemu_core::machine::validate::{ClassSchema, PropSchema};
 use rsemu_core::machine::{BindCtx, Instance};
-use rsemu_core::props::Props;
+use rsemu_core::props::{Props, ValueKind};
 use rsemu_core::sched::{Budget, Consumed, TickCursor};
 use rsemu_core::space::MemAttrs;
 use rsemu_core::state::{ChunkReader, ChunkWriter, Source as _};
@@ -98,17 +98,27 @@ const FLASH_END: u32 = 0x0015_0000;
 pub struct Core {
     inner: Arc<ArmV7m>,
     driver: Mutex<Driver>,
+    synthetic_table: bool,
 }
 
 impl Core {
-    /// Build the core from the same properties `cpu.arm.v7m` takes.
+    /// Build from ARM properties and the optional system area medium.
+    /// A supplied table always executes as guest code, even if a parking
+    /// loop happens to match a stand-in instruction for instruction.
     ///
     /// # Errors
     ///
     /// Whatever the core refuses.
     pub fn new(props: &Props) -> Result<Core> {
+        let mut arm = props.clone();
+        arm.remove("sys-image");
+        let synthetic_table = props
+            .reader()
+            .optional_media("sys-image")?
+            .is_none_or(|m| m.is_empty());
         Ok(Core {
-            inner: Arc::new(ArmV7m::from_props(props)?),
+            inner: Arc::new(ArmV7m::from_props(&arm)?),
+            synthetic_table,
             driver: Mutex::with_rank(LockRank::DEVICE, Driver::default()),
         })
     }
@@ -138,8 +148,11 @@ impl Core {
     }
 
     fn service(&self, pc: u32) {
-        // The core just executed B . Check the whole stand-in so that a
-        // supplied image can park here too. The hidden ROM rejects ordinary
+        if pc != RESET_ENTRY && !self.synthetic_table {
+            return;
+        }
+        // The core just executed B . Check the whole stand-in.
+        // The hidden ROM rejects ordinary
         // data reads, and a debug read adds no flash wait state.
         let here = self
             .inner
@@ -302,7 +315,12 @@ pub static CLASS: DeviceClass = DeviceClass {
     name: CLASS_NAME,
     version: 2,
     summary: "ST31 SC000 core: cpu.arm.v7m with the stand-in vendor entry points serviced in Rust",
-    properties: &[],
+    properties: &[PropertySpec {
+        name: "sys-image",
+        kind: ValueKind::Media,
+        required: false,
+        summary: "the same optional system area image as st31.nvm, disabling table stand-ins when supplied",
+    }],
     construct: |props| Ok(Box::new(Core::new(props)?)),
 };
 
@@ -344,7 +362,7 @@ pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
 pub fn schema() -> ClassSchema {
     let mut s = rsemu_cpu_arm::v7m::schema();
     s.class = alloc::string::String::from(CLASS_NAME);
-    s
+    s.prop(PropSchema::new("sys-image", ValueKind::Media))
 }
 
 #[cfg(test)]

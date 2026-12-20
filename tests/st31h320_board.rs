@@ -227,10 +227,10 @@ fn supplied_rom_and_system_area_execute_their_own_entries() {
     ]);
     rom[0x108..0x10c].copy_from_slice(&0x0010_0101u32.to_le_bytes());
     // Slot 22 returns the ROM's marker. Slot 21 parks in the supplied
-    // image, with no stand-in NOP after its branch.
+    // image, even though the four bytes match a stand-in exactly.
     let mut sys = vec![0xff; 0x7000];
     sys[0x6ee8..0x6eec].copy_from_slice(&[0x30, 0x46, 0x70, 0x47]); // MOV r0,r6; BX lr
-    sys[0x6ee4..0x6ee6].copy_from_slice(&0xe7feu16.to_le_bytes());
+    sys[0x6ee4..0x6ee8].copy_from_slice(&0x46c0_e7feu32.to_le_bytes());
     let code = service_probe(&[(22, [0; 3]), (21, [0; 3]), (22, [0; 3])]);
     let (mut m, _) = board_with_images(&code, [("st31-rom", rom), ("st31-sys", sys)]);
     m.run_quantum().unwrap();
