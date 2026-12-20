@@ -114,6 +114,8 @@ pub fn register(c: &mut rsemu_core::machine::Catalog) -> rsemu_core::Result<()> 
         crate::st25dv::migrations(c.migrations_mut())?;
         #[cfg(feature = "dev-optiga")]
         crate::infineon::optiga::migrations(c.migrations_mut())?;
+        #[cfg(feature = "dev-st31")]
+        crate::st31::core::migrations(c.migrations_mut())?;
         machines::register(c)?;
         Ok(())
     })

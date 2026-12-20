@@ -168,3 +168,99 @@ fn standby_stops_the_clocks_and_a_character_on_io_wakes_it() {
         "the waking character was received"
     );
 }
+
+/// Call each stand-in from Thumb code with three arguments. Store r0 after
+/// each return at 0x2000_1000, then park. The literal pool follows each call.
+fn services(calls: &[(u32, [u32; 3])]) -> Machine {
+    // Stop the watchdog as in probe.s. ldr r4, =WDT_CTRL; movs r5, #2;
+    // str r5, [r4]; b past the literal.
+    let mut code = vec![0x01, 0x4c, 2, 0x25, 0x25, 0x60, 1, 0xe0, 8, 0x2b, 0, 0x40];
+    for (i, &(slot, args)) in calls.iter().enumerate() {
+        // ldr r0..r3, [pc, #imm]; blx r3; ldr r4, [pc, #imm]; str r0, [r4];
+        // b past the five literals. Each call occupies 36 bytes.
+        for op in [
+            0x4803u16, 0x4904, 0x4a04, 0x4b05, 0x4798, 0x4c05, 0x6020, 0xe009,
+        ] {
+            code.extend(op.to_le_bytes());
+        }
+        for value in args
+            .into_iter()
+            .chain([0x0080_6e91 + 4 * slot, 0x2000_1000 + 4 * i as u32])
+        {
+            code.extend(value.to_le_bytes());
+        }
+    }
+    code.extend(0xe7feu16.to_le_bytes());
+    let (mut m, _) = board_with(&code);
+    // Each service can consume an entire scheduler slice.
+    m.run_for(GlobalTime::from_nanos((calls.len() as u64 + 4) * 1_000_000))
+        .unwrap();
+    m
+}
+
+#[test]
+fn flash_driver_configuration_status_and_profile() {
+    let mut m = services(&[
+        (1, [1, 0, 0]),
+        (20, [0x80, 0, 0]),
+        (2, [0; 3]),
+        (12, [6, 0, 0]),
+        (12, [9, 0, 0]),
+        (13, [0; 3]),
+        (10, [0x0900, 0x2000_1020, 0x2000_1024]),
+        (10, [0x0a00, 0x2000_1020, 0x2000_1024]),
+    ]);
+    assert_eq!(word(&m, 0x4000_2408), 0xc2);
+    assert_eq!(word(&m, 0x2000_1008), 0);
+    assert_eq!(word(&m, 0x2000_100c), 0);
+    assert_eq!(word(&m, 0x2000_1010), 1);
+    assert_eq!(word(&m, 0x2000_1014), 6);
+    assert_eq!(word(&m, 0x2000_1018), 1);
+    assert_eq!(word(&m, 0x2000_101c), 0);
+    assert_eq!(word(&m, 0x2000_1024), 0);
+
+    let saved = m.save().unwrap();
+    let expected = m.state_hash().unwrap();
+    m.run_for(GlobalTime::from_nanos(1_000_000)).unwrap();
+    m.load(&saved).unwrap();
+    assert_eq!(m.state_hash().unwrap(), expected);
+}
+
+#[test]
+fn system_information_reports_the_installed_chip_and_inclusive_memory_limits() {
+    let info = 0x2000_1100;
+    let m = services(&[(22, [0; 3]), (22, [info, 0, 0])]);
+    assert_eq!(word(&m, 0x2000_1000), 0x70);
+    assert_eq!(word(&m, 0x2000_1004), 0x70);
+    assert_eq!(word(&m, info), word(&m, 0x0080_0000));
+    assert_eq!(word(&m, info + 4), word(&m, 0x0080_0004));
+    assert_eq!(word(&m, info + 8), 0x00de_00de);
+    assert_eq!(word(&m, info + 0x1c), 0x2000_0000);
+    assert_eq!(word(&m, info + 0x20), 0x2000_27ff);
+    assert_eq!(word(&m, info + 0x24), 0x0010_0000);
+    assert_eq!(word(&m, info + 0x28), 0x0014_ffff);
+    assert_eq!(word(&m, info + 0x30), 0x0010_007f);
+}
+
+#[test]
+fn flash_wait_returns_only_for_a_matching_status_bit() {
+    // The final service has no matching bit. Its caller must stay parked.
+    let m = services(&[
+        (17, [0x40, 0, 0]),
+        (18, [0x40, 0, 0]),
+        (19, [0x40, 0, 0]),
+        (22, [0; 3]),
+        (19, [0x08, 0, 0]),
+        (22, [0; 3]),
+    ]);
+    assert_eq!(word(&m, 0x2000_100c), 0x70);
+    assert_eq!(word(&m, 0x2000_1014), 0);
+}
+
+#[test]
+fn unsupported_calls_and_out_of_bounds_outputs_report_refusal() {
+    let m = services(&[(22, [0x2000_27f0, 0, 0]), (24, [0; 3])]);
+    assert_eq!(word(&m, 0x2000_1000), 0x80);
+    assert_eq!(word(&m, 0x2000_1004), 0x80);
+    assert_eq!(word(&m, 0x2000_27f0), 0);
+}

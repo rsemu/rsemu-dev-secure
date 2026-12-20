@@ -49,11 +49,15 @@
 //! | `0x0080_6EAC` | program the 64-byte page holding `r1` from `r0` |
 //! | `0x0080_6EB0` | program the word `r0` at `r1` |
 //! | `0x0080_6EB4` | program the byte `r0` at `r1` |
-//! | every other slot | nothing to do: return 0 ("ready, no error") |
+//!
+//! The driver also handles configuration, status, scan, profile, wait
+//! and system information calls. Unsupported operations return refusal (0x80).
 //!
 //! Erasing and programming go through the modelled flash controller exactly
 //! as the ROM drives it — the mode bit in `FCTL` (`0x4000_2400`), an ordinary
 //! store, the mode bit cleared — so `st31.nvm` applies its own rules.
+
+mod services;
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -66,10 +70,12 @@ use rsemu_core::machine::{BindCtx, Instance};
 use rsemu_core::props::Props;
 use rsemu_core::sched::{Budget, Consumed, TickCursor};
 use rsemu_core::space::MemAttrs;
-use rsemu_core::state::{ChunkReader, ChunkWriter};
+use rsemu_core::state::{ChunkReader, ChunkWriter, Source as _};
+use rsemu_core::sync::{LockRank, Mutex};
 use rsemu_core::value::Width;
 use rsemu_core::wire::{WireId, WireSource};
 use rsemu_cpu_arm::v7m::ArmV7m;
+use services::Driver;
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "st31.core";
@@ -95,6 +101,7 @@ const FLASH_END: u32 = 0x0015_0000;
 #[derive(Debug)]
 pub struct Core {
     inner: Arc<ArmV7m>,
+    driver: Mutex<Driver>,
 }
 
 impl Core {
@@ -106,6 +113,7 @@ impl Core {
     pub fn new(props: &Props) -> Result<Core> {
         Ok(Core {
             inner: Arc::new(ArmV7m::from_props(props)?),
+            driver: Mutex::with_rank(LockRank::DEVICE, Driver::default()),
         })
     }
 
@@ -150,21 +158,15 @@ impl Core {
             return;
         }
         let r = |n: u8| self.inner.reg(n);
-        let status = match pc {
-            0x0080_6e9c => self.erase(r(0), 64, 2, false),
-            0x0080_6ea0 => self.erase(r(0), 256, 0x12, false),
-            0x0080_6ea4 => self.erase(r(0), 0x8000, 2, true),
-            0x0080_6ea8 => self.program(Source::Memory(r(0)), r(1), r(2)),
-            0x0080_6eac => self.program(Source::Memory(r(0)), 64, r(1) & !63),
-            0x0080_6eb0 => self.program(Source::Bytes(r(0).to_le_bytes().to_vec()), 4, r(1)),
-            0x0080_6eb4 => self.program(Source::Bytes(alloc::vec![r(0) as u8]), 1, r(1)),
-            _ => 0,
+        let Some(status) = self.os_service((pc - SLOTS) / 4, [r(0), r(1), r(2)]) else {
+            return;
         };
         self.inner.set_reg(0, status);
         self.inner.set_pc(self.inner.reg(14) & !1);
     }
 
     fn reset_service(&self) {
+        *self.driver.lock() = Driver::default();
         for a in (0x2000_0000u64..0x2000_0280).step_by(4) {
             self.write(a, Width::U32, 0);
         }
@@ -195,7 +197,7 @@ impl Core {
         if sector {
             self.write(FAUX, Width::U32, 0);
         }
-        0
+        self.flash_status()
     }
 
     fn program(&self, src: Source, len: u32, dst: u32) -> u32 {
@@ -214,7 +216,7 @@ impl Core {
             self.write(u64::from(dst) + i as u64, Width::U8, u32::from(*b));
         }
         self.write(FCTL, Width::U32, 0);
-        0
+        self.flash_status()
     }
 }
 
@@ -261,15 +263,20 @@ impl Device for Core {
     }
 
     fn reset(&self, kind: ResetKind) {
+        *self.driver.lock() = Driver::default();
         self.inner.reset(kind);
     }
 
     fn save(&self, w: &mut ChunkWriter<'_>) -> Result<()> {
+        self.driver.lock().save(w)?;
         self.inner.save(w)
     }
 
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
-        self.inner.load(r)
+        let driver = Driver::load(r)?;
+        self.inner.load(r)?;
+        *self.driver.lock() = driver;
+        Ok(())
     }
 
     fn is_runnable(&self) -> bool {
@@ -296,11 +303,25 @@ impl Instance for Core {
 /// The `st31.core` device class.
 pub static CLASS: DeviceClass = DeviceClass {
     name: CLASS_NAME,
-    version: 1,
+    version: 2,
     summary: "ST31 SC000 core: cpu.arm.v7m with the stand-in vendor entry points serviced in Rust",
     properties: &[],
     construct: |props| Ok(Box::new(Core::new(props)?)),
 };
+
+/// Prepend the reset driver state to an old ARM snapshot. Its optional
+/// tail must remain last so the ARM loader can still detect it.
+///
+/// # Errors
+///
+/// Returns an error if this migration was already registered.
+pub fn migrations(migrations: &mut rsemu_core::state::Migrations) -> Result<()> {
+    migrations.register(CLASS_NAME, 1, |r, out| {
+        Driver::default().save(out)?;
+        out.extend_from_slice(r.take(r.remaining())?);
+        Ok(())
+    })
+}
 
 /// Add [`CLASS`] to a registry.
 ///
@@ -327,4 +348,25 @@ pub fn schema() -> ClassSchema {
     let mut s = rsemu_cpu_arm::v7m::schema();
     s.class = alloc::string::String::from(CLASS_NAME);
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::borrow::Cow;
+    use rsemu_core::state::Migrations;
+
+    #[test]
+    fn migration_keeps_the_optional_arm_tail_after_the_reset_driver() {
+        let mut table = Migrations::new();
+        migrations(&mut table).unwrap();
+        let old = [0xab, 0xcd, 0, 1, 42, 0, 0, 0];
+        let bytes = table
+            .upgrade(CLASS_NAME, 1, CLASS.version, Cow::Borrowed(&old))
+            .unwrap();
+        let mut expected = Vec::new();
+        Driver::default().save(&mut expected).unwrap();
+        expected.extend_from_slice(&old);
+        assert_eq!(bytes.as_ref(), expected);
+    }
 }
