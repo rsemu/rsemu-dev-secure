@@ -95,12 +95,167 @@ fn the_array_comes_out_of_the_box_erased() {
 }
 
 #[test]
-fn a_part_bigger_than_one_word_address_byte_is_refused() {
-    let mut p = Props::new();
-    p.insert("size", Value::Uint(512));
-    let err = At24c::new(&p).expect_err("512 bytes is a different part");
-    let text = alloc::format!("{err}");
-    assert!(text.contains("device address"), "{text}");
+fn the_largest_part_uses_two_address_bytes_and_chip_pins_cannot_select_blocks() {
+    let oversized = Props::new().with("size", MAX_SIZE * 2);
+    assert!(At24c::new(&oversized).is_err());
+    let misaligned = Props::new().with("size", 512u64).with("chip", 1u64);
+    assert!(At24c::new(&misaligned).is_err());
+}
+
+#[test]
+fn cat24c04_page_rollover_and_ack_polling_cover_both_addresses() {
+    let (part, bus) = part(&[("size", Value::Uint(512))]);
+    assert_eq!(part.page(), 16);
+    write(&bus, 0x51, 0xfe, &[1, 2, 3]);
+    assert_eq!(part.byte(0x1fe), Some(1));
+    assert_eq!(part.byte(0x1ff), Some(2));
+    assert_eq!(part.byte(0x1f0), Some(3));
+    assert_eq!(part.byte(0xfe), Some(0xff));
+    assert_eq!(part.next_event_tick(), Some(5000));
+    part.advance_to(4999);
+    for addr in [0x50, 0x51] {
+        assert_eq!(bus.start(Address::Seven(addr), Direction::Write), Ack::Nack);
+        bus.stop();
+    }
+    part.advance_to(5000);
+    assert_eq!(read_at(&bus, 0x51, 0xfe, 3), [1, 2, 0xff]);
+    write(&bus, 0x50, 0xff, &[4]);
+    part.advance_to(10000);
+    write(&bus, 0x51, 0, &[5]);
+    part.advance_to(15000);
+    // Onsemi Figure 12: a sequential read carries across a block boundary.
+    assert_eq!(read_at(&bus, 0x50, 0xff, 2), [4, 5]);
+    assert_eq!(bus.start(Address::Seven(0x52), Direction::Read), Ack::Nack);
+}
+
+#[test]
+fn block_bits_and_chip_pins_select_disjoint_address_ranges() {
+    for (size, chip, count) in [(512, 2, 2), (1024, 4, 4), (2048, 0, 8)] {
+        let (part, bus) = part(&[("size", Value::Uint(size)), ("chip", Value::Uint(chip))]);
+        let base = 0x50 + chip as u8;
+        for addr in 0x50..=0x57 {
+            let hit = (base..base + count).contains(&addr);
+            assert_eq!(
+                bus.start(Address::Seven(addr), Direction::Read).is_ack(),
+                hit
+            );
+            bus.stop();
+            if hit {
+                write(&bus, addr, 4, &[addr]);
+                part.advance_to(part.ticks() + 5000);
+            }
+        }
+        for addr in base..base + count {
+            assert_eq!(read_at(&bus, addr, 4, 1), [addr]);
+        }
+    }
+}
+
+#[test]
+fn cat24c04_protects_before_the_data_byte_and_allows_random_reads() {
+    let (part, bus) = part(&[("size", Value::Uint(512))]);
+    let wp = part.sink(pin::WP, &[WireId(1)]).unwrap();
+    wp.sink.set_level(WireId(1), wp.line, Level::High);
+    assert_eq!(bus.start(Address::Seven(0x51), Direction::Write), Ack::Ack);
+    assert_eq!(bus.write(2), Ack::Ack);
+    assert_eq!(bus.write(9), Ack::Nack);
+    bus.stop();
+    assert!(!part.busy());
+    assert_eq!(read_at(&bus, 0x51, 2, 1), [0xff]);
+    wp.sink.set_level(WireId(1), wp.line, Level::Low);
+    assert_eq!(bus.start(Address::Seven(0x51), Direction::Write), Ack::Ack);
+    assert_eq!(bus.write(2), Ack::Ack);
+    assert_eq!(bus.write(9), Ack::Ack);
+    wp.sink.set_level(WireId(1), wp.line, Level::High);
+    bus.stop();
+    assert_eq!(part.byte(258), Some(9));
+}
+
+#[test]
+fn a_wide_address_and_page_write_can_resume_mid_transaction() {
+    for (size, page) in [
+        (4096, 32),
+        (8192, 32),
+        (16384, 64),
+        (32768, 64),
+        (65536, 128),
+    ] {
+        let props = [("size", Value::Uint(size))];
+        let (source, bus) = part(&props);
+        let (back, restored) = part(&props);
+        assert_eq!(source.page(), page);
+        assert_eq!(bus.start(Address::Seven(0x50), Direction::Write), Ack::Ack);
+        let [hi, lo] = ((size - 1) as u16).to_be_bytes();
+        assert_eq!(bus.write(hi), Ack::Ack);
+        let bytes = save(&source).unwrap();
+        restore(&back, &bytes).unwrap();
+        restored.restore_transaction(bus.transaction().unwrap());
+        assert_eq!(save(&back).unwrap(), bytes);
+        for b in [&bus, &restored] {
+            assert_eq!(b.write(lo), Ack::Ack);
+            assert_eq!(b.write(0x12), Ack::Ack);
+            assert_eq!(b.write(0x34), Ack::Ack);
+            b.stop();
+        }
+        assert_eq!(back.byte(size - 1), Some(0x12));
+        assert_eq!(back.byte(size - page), Some(0x34));
+        assert_eq!(save(&back).unwrap(), save(&source).unwrap());
+    }
+}
+
+fn save(part: &At24c) -> Result<Vec<u8>> {
+    let mut shape = MachineShape::new();
+    shape.add_device("eeprom", CLASS_NAME)?;
+    let mut writer = StateWriter::new(shape);
+    part.save(&mut writer.chunk("eeprom", CLASS_NAME, STATE_VERSION)?)?;
+    writer.to_vec()
+}
+
+fn restore(part: &At24c, bytes: &[u8]) -> Result<()> {
+    let reader = StateReader::new(bytes)?;
+    let chunk = reader.load("eeprom", CLASS_NAME, STATE_VERSION, &Migrations::new())?;
+    part.load(&mut chunk.reader())
+}
+
+fn backed(medium: Arc<dyn Medium>) -> Result<At24c> {
+    use rsemu_core::hosts::HostObjects;
+    use rsemu_core::props::Media;
+    let hosts = Arc::new(HostObjects::new());
+    medium::install(&hosts, "eeprom", medium)?;
+    At24c::new(
+        &Props::new()
+            .with("size", 512u64)
+            .with("image", Value::Media(Media::new("eeprom", vec![0x11])))
+            .with_hosts(hosts),
+    )
+}
+
+#[test]
+fn cat24c04_survives_reset_and_a_fresh_machine_on_the_same_medium() {
+    use rsemu_core::space::RamStore;
+    assert!(backed(Arc::new(RamStore::new(256))).is_err());
+    let memory: Arc<dyn Medium> = Arc::new(RamStore::new(512));
+    memory.write_at(0, &[0x55]).unwrap();
+    let first = backed(memory.clone()).unwrap();
+    assert_eq!(
+        first.byte(0),
+        Some(0x55),
+        "the medium wins over inline data"
+    );
+    let before = save(&first).unwrap();
+    let bus = I2cBus::new();
+    bus.attach(first.slave()).unwrap();
+    write(&bus, 0x51, 0xab, &[0x42]);
+    first.advance_to(5000);
+    first.reset(ResetKind::Cold);
+    assert_eq!(first.byte(0x1ab), Some(0x42));
+    first.flush().unwrap();
+    let second = backed(memory.clone()).unwrap();
+    assert_eq!(second.byte(0x1ab), Some(0x42));
+    restore(&second, &before).unwrap();
+    assert_eq!(save(&second).unwrap(), before);
+    second.flush().unwrap();
+    assert_eq!(backed(memory).unwrap().byte(0x1ab), Some(0));
 }
 
 #[test]
@@ -534,4 +689,69 @@ fn a_read_clocked_inside_a_page_write_does_not_move_the_address_counter() {
         "the write landed where it was aimed"
     );
     assert_eq!(eeprom.byte(0x00), Some(0xff));
+}
+
+#[test]
+fn an_eeprom_medium_controls_snapshot_and_write_back_policy() {
+    use rsemu_core::space::{MemResult, RamStore};
+
+    #[derive(Debug)]
+    struct Backing {
+        name: &'static str,
+        bytes: RamStore,
+        policy: Snapshot,
+        read_only: bool,
+    }
+
+    impl Medium for Backing {
+        fn capacity(&self) -> u64 {
+            self.bytes.len()
+        }
+        fn read_at(&self, offset: u64, dst: &mut [u8]) -> MemResult {
+            self.bytes.read_at(offset, dst)
+        }
+        fn write_at(&self, offset: u64, src: &[u8]) -> MemResult {
+            self.bytes.write_at(offset, src)
+        }
+        fn snapshot(&self) -> Snapshot {
+            self.policy
+        }
+        fn describe(&self) -> String {
+            String::from(self.name)
+        }
+        fn is_read_only(&self) -> bool {
+            self.read_only
+        }
+    }
+
+    let medium = |name, policy, read_only| {
+        Arc::new(Backing {
+            name,
+            bytes: RamStore::new(512),
+            policy,
+            read_only,
+        })
+    };
+    let program = |part: &At24c| {
+        let bus = I2cBus::new();
+        bus.attach(part.slave()).unwrap();
+        write(&bus, 0x51, 0, &[7]);
+        part.advance_to(5000);
+    };
+    let store = medium("part1", Snapshot::Reference, false);
+    let part = backed(store.clone()).unwrap();
+    program(&part);
+    let bytes = save(&part).unwrap();
+    let restored = backed(store).unwrap();
+    restore(&restored, &bytes).unwrap();
+    assert_eq!(restored.byte(256), Some(7));
+    let other = backed(medium("part2", Snapshot::Reference, false)).unwrap();
+    assert!(restore(&other, &bytes).is_err());
+
+    let protected = backed(medium("part3", Snapshot::Refuse, true)).unwrap();
+    assert!(save(&protected).is_err());
+    assert!(restore(&protected, &bytes).is_err());
+    protected.flush().unwrap();
+    program(&protected);
+    assert!(protected.flush().is_err());
 }

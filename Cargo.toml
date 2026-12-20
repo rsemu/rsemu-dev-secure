@@ -46,14 +46,10 @@ purecrypto = { version = "0.10", default-features = false, features = ["hash", "
 # another rsemu crate is forwarded to it (docs/split/design.md §3).
 default = ["std"]
 
-# The Atmel AT24C01D/02D I2C serial EEPROM (src/dev/atmel): 128 or 256 bytes on
-# two wires, and the smallest honest device that proves an I2C bus works. Byte
-# and page write with the in-page roll-over the datasheet warns about,
-# current-address / random / sequential read with whole-array roll-over, the
-# internally self-timed write cycle that makes acknowledge polling work, and the
-# WP pin sampled at the STOP condition. Written from Atmel-8871F, cited by
-# section. Needs `bus-i2c`.
-dev-at24c = ["dep:rsemu-bus", "rsemu-bus/bus-i2c"]
+# Atmel AT24C01D/02D and onsemi CAT24C04 through CAT24C512 I2C EEPROMs.
+# The array size selects the address format and page size. Includes WP,
+# acknowledge polling, timed writes and an optional persistent medium.
+dev-at24c = ["dep:rsemu-bus", "rsemu-bus/bus-i2c", "rsemu-core/dev-medium"]
 
 # The Microchip ATECC508A / ATECC608A / ATECC608B CryptoAuthentication secure
 # element (src/dev/atmel/atecc.rs): the part that sits behind the "secure

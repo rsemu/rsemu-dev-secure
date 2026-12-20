@@ -2,7 +2,7 @@
 //!
 //! | Module | Feature | Covers |
 //! | --- | --- | --- |
-//! | [`at24c`](https://docs.rs/rsemu-dev-secure/latest/rsemu_dev_secure/atmel/at24c/) | `dev-at24c` | the AT24C01D/02D I²C serial EEPROM |
+//! | [`at24c`](https://docs.rs/rsemu-dev-secure/latest/rsemu_dev_secure/atmel/at24c/) | `dev-at24c` | AT24C01D/02D and CAT24C04–512 I²C serial EEPROMs |
 //! | [`atecc`] | `dev-atecc` | the ATECC508A/608A/608B CryptoAuthentication secure element |
 //!
 //! `no_std + alloc`. [`at24c`](https://docs.rs/rsemu-dev-secure/latest/rsemu_dev_secure/atmel/at24c/) has no dependencies; [`atecc`] is the one thing

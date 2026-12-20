@@ -1,6 +1,6 @@
-//! The Atmel AT24C01D / AT24C02D I²C serial EEPROM.
+//! I²C serial EEPROMs from the Atmel AT24C01D to the onsemi CAT24C512.
 //!
-//! 1 Kbit (128 × 8) or 2 Kbit (256 × 8) of non-volatile storage on two wires —
+//! Non-volatile storage on two wires —
 //! the part that hangs off more embedded I²C buses than anything else, and the
 //! smallest honest device that proves a bus works: a guest that writes a page
 //! and reads it back has exercised addressing, the direction bit, per-byte
@@ -12,7 +12,7 @@
 //! `Atmel-8871F-SEEPROM-AT24C01D-02D-Datasheet_012017`, cited by section
 //! throughout. No emulator was consulted (`ROADMAP.md` §1).
 //!
-//! # What is modelled
+//! # Atmel AT24C01D and AT24C02D
 //!
 //! * **Device addressing** (§4.1, Table 4-1): `1010 A2 A1 A0` plus `R/W̅`. The
 //!   three hardware pins are the [`chip`](AT24C_CLASS) property, so the eight
@@ -32,18 +32,24 @@
 //!   sampled **at the STOP condition** — so a `WP` that goes high mid-transfer
 //!   still blocks the write, and the part still acknowledges every byte of it.
 //!
-//! # What is not
+//! # Larger devices (rsemu/rsemu#278)
 //!
-//! The 4K/8K/16K members of the family, which steal `A2`/`A1`/`A0` from the
-//! device address byte to extend the memory address. They are a different
-//! addressing scheme rather than a bigger version of this one, and modelling
-//! them as a `size` property would quietly produce a part that does not exist.
-//! [`AT24C_CLASS`] therefore refuses a `size` above 256.
+//! Onsemi CAT24C01/D (CAT24C04/08/16), Figures 3, 8, 9 and 12. With
+//! `size = 512`, the low slave-address bit selects the 256-byte block
+//! (`0x50` or `0x51` with the address pins low). At 1024 and 2048 bytes
+//! two and three bits select the block. A continuous sequential read
+//! carries into the next block, wrapping at the end of memory. Writes
+//! wrap within a 16-byte page. Unlike the smaller Atmel parts, WP high
+//! before the first data byte makes the part NACK that byte.
 //!
-//! Also absent: the software reset sequence of §3.5 (there is no protocol state
-//! this model can get stuck in that a START does not clear) and the AC timing
-//! of §8.4 (a bit-level timing violation is not something an emulated master
-//! can commit — it clocks in half periods).
+//! The CAT24C32, 64, 128, 256 and 512 data sheets ("Device Addressing"
+//! and "Page Write") specify a two-byte address, high byte first, and
+//! pages of 32, 32, 64, 64 and 128 bytes respectively.
+//!
+//! An `image` media slot seeds the array. A drive installed under that name
+//! must be exactly the array size and takes precedence. [`Device::flush`]
+//! writes changed bytes back at the end of a run. A snapshot follows the
+//! drive's [`Snapshot`] policy. Both kinds of reset preserve the array.
 //!
 //! # Time
 //!
@@ -60,6 +66,7 @@ use alloc::vec::Vec;
 
 use rsemu_bus::i2c::wires::{SlaveWires, SlaveWiresState, pin as line};
 use rsemu_bus::i2c::{Ack, Address, Direction, I2cBus, I2cSlave, buses};
+use rsemu_core::dev::medium::{self, Medium, Snapshot};
 use rsemu_core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
 use rsemu_core::error::{Error, Result};
 use rsemu_core::machine::realize::Instance;
@@ -92,12 +99,8 @@ pub const DEFAULT_SIZE: u64 = 256;
 /// 32 pages of 8 bytes each").
 pub const DEFAULT_PAGE: u64 = 8;
 
-/// The biggest array this model accepts.
-///
-/// One byte of word address (§4.1, Table 4-2) is the whole reason: a larger
-/// 24Cxx does not widen this field, it moves the extra bits into the *device*
-/// address, and that is a different part. See the module docs.
-pub const MAX_SIZE: u64 = 256;
+/// The largest part with a two-byte word address, the CAT24C512.
+pub const MAX_SIZE: u64 = 65_536;
 
 /// The default internal write cycle, in ticks of this device's clock domain.
 ///
@@ -117,6 +120,10 @@ enum Phase {
     /// operations except the Current Address Read, a Word Address byte must be
     /// transmitted to the device immediately following the Device Address").
     WantWordAddress,
+    /// The first address byte on parts with a two-byte address.
+    WantHighAddress,
+    /// The CAT24Cxx sampled WP high at the start of the data phase.
+    Protected,
     /// The word address arrived; further bytes are data for the page buffer.
     Writing,
     /// Addressed for a read.
@@ -142,6 +149,7 @@ pub mod pin {
 #[derive(Debug)]
 pub struct At24c {
     shared: Arc<Shared>,
+    medium: Option<Arc<dyn Medium>>,
     wires: Arc<SlaveWires>,
     /// The bus to hook onto at realize time, if the machine named one.
     bus: Option<Arc<I2cBus>>,
@@ -159,6 +167,8 @@ struct Shared {
     page: u64,
     /// The seven-bit address the three hardware pins select (§4.1).
     address: u8,
+    /// Low bits of the seven-bit address supplied by the block number.
+    block_mask: u8,
     /// tWR, in ticks of this device's clock domain (§5.4).
     write_ticks: u64,
     /// Domain ticks simulated, published for the scheduler's lock-free
@@ -180,6 +190,8 @@ struct State {
     ticks: u64,
     /// The array.
     mem: Vec<u8>,
+    /// A property of the backing medium, never part of a snapshot.
+    dirty: bool,
     /// The internal data word address counter (§6.1).
     word: u64,
     /// Where in the transaction we are.
@@ -229,11 +241,11 @@ impl At24c {
     /// Properties:
     ///
     /// * `chip` — the three hardware address pins `A2 A1 A0` as one number, 0
-    ///   to 7 (§4.1). The device answers `0x50 | chip`. Defaults to 0.
-    /// * `size` — the array in bytes: 128 for an AT24C01D, 256 for an AT24C02D.
-    ///   A power of two, at most [`MAX_SIZE`]. Defaults to 256.
-    /// * `page` — one page in bytes, a power of two dividing `size`. Defaults
-    ///   to 8, which is what both parts have (§4).
+    ///   to 7 (§4.1). Block-select bits must be zero. Defaults to 0.
+    /// * `size` — a power of two up to [`MAX_SIZE`] bytes. Defaults to 256
+    ///   (AT24C02D). Select 512 for a CAT24C04.
+    /// * `page` — a power of two dividing `size`, defaulting to the part's
+    ///   page size (8 bytes on the AT24C01D/02D).
     /// * `write-ticks` — tWR in ticks of this device's clock domain (§5.4).
     ///   Defaults to [`DEFAULT_WRITE_TICKS`].
     /// * `image` — a media slot holding the initial contents. Shorter than the
@@ -252,11 +264,16 @@ impl At24c {
         let mut r = props.reader();
         let chip: u64 = r.or("chip", 0)?;
         let size: u64 = r.or_size("size", DEFAULT_SIZE)?;
-        let page: u64 = r.or_size("page", DEFAULT_PAGE)?;
+        let default_page = match size {
+            512 | 1024 | 2048 => 16,
+            4096 | 8192 => 32,
+            16384 | 32768 => 64,
+            65536 => 128,
+            _ => DEFAULT_PAGE,
+        };
+        let page = r.or_size("page", default_page)?;
         let write_ticks: u64 = r.or("write-ticks", DEFAULT_WRITE_TICKS)?;
-        let image = r
-            .optional_media("image")?
-            .map(rsemu_core::props::Media::to_bytes);
+        let image = r.optional_media("image")?;
         let bus_name = r.optional_str("bus")?.map(String::from);
         r.finish()?;
 
@@ -272,9 +289,16 @@ impl At24c {
         }
         if size == 0 || !size.is_power_of_two() || size > MAX_SIZE {
             return Err(bad(alloc::format!(
-                "`size` is {size}; the word address is one byte (§4.1, Table 4-2), so this part \
-                 holds a power of two up to {MAX_SIZE} — a 4K or larger 24Cxx moves the extra \
-                 address bits into the device address and is a different part"
+                "`size` is {size}, expected a power of two up to {MAX_SIZE}"
+            )));
+        }
+        let block_mask = match size {
+            512 | 1024 | 2048 => (size / 256 - 1) as u8,
+            _ => 0,
+        };
+        if chip as u8 & block_mask != 0 {
+            return Err(bad(alloc::format!(
+                "`chip` {chip} overlaps block-select bits in the device address"
             )));
         }
         if page == 0 || !page.is_power_of_two() || page > size {
@@ -283,7 +307,20 @@ impl At24c {
             )));
         }
         let mut mem = alloc::vec![0xff_u8; size as usize];
-        if let Some(image) = image {
+        let medium = match (props.hosts(), image) {
+            (Some(hosts), Some(slot)) => medium::get(hosts, slot.name())?.and_then(|s| s.take()),
+            _ => None,
+        };
+        if let Some(m) = &medium {
+            if m.capacity() != size {
+                return Err(bad(alloc::format!(
+                    "expected a {size}-byte EEPROM medium, got {} bytes",
+                    m.capacity()
+                )));
+            }
+            m.read_at(0, &mut mem).map_err(|e| medium::error_at(0, e))?;
+        } else if let Some(image) = image {
+            let image = image.to_bytes();
             if image.len() as u64 > size {
                 return Err(bad(alloc::format!(
                     "`image` is {} bytes and the array is {size}",
@@ -299,6 +336,7 @@ impl At24c {
                 State {
                     ticks: 0,
                     mem,
+                    dirty: false,
                     word: 0,
                     phase: Phase::Idle,
                     page_base: 0,
@@ -313,6 +351,7 @@ impl At24c {
             size,
             page,
             address: BASE_ADDRESS | (chip as u8),
+            block_mask,
             write_ticks,
             ticks: AtomicU64::new(0),
             next_event: AtomicU64::new(NO_EVENT),
@@ -330,13 +369,14 @@ impl At24c {
         let wires = Arc::new(SlaveWires::new(Arc::clone(&shared) as Arc<dyn I2cSlave>));
         Ok(At24c {
             shared,
+            medium,
             wires,
             bus,
             wp_pin: Mutex::with_rank(LockRank::WIRE, None),
         })
     }
 
-    /// The seven-bit address this part answers (§4.1).
+    /// The first seven-bit address this part answers (§4.1).
     #[must_use]
     pub fn address(&self) -> Address {
         Address::Seven(self.shared.address)
@@ -504,11 +544,13 @@ impl Shared {
         // internally self-timed Write operation", and a protected part
         // "will acknowledge the Device Address, Word address, and Data bytes
         // but no write cycle will occur when the Stop condition is issued".
-        if state.wp.is_low() {
+        // CAT parts have already accepted or refused the data based on WP.
+        if self.size > DEFAULT_SIZE || state.wp.is_low() {
             for i in 0..state.page_data.len() {
                 if state.page_touched[i] {
                     let at = state.page_base + i as u64;
                     if let Some(slot) = state.mem.get_mut(at as usize) {
+                        state.dirty |= *slot != state.page_data[i];
                         *slot = state.page_data[i];
                     }
                 }
@@ -538,7 +580,7 @@ impl I2cSlave for Shared {
             // Device Address byte).
             return Ack::Nack;
         };
-        if a != self.address {
+        if a & !self.block_mask != self.address {
             // §4.1: "If a valid comparison is not made, the device will NACK
             // and return to a standby state."
             state.phase = Phase::Idle;
@@ -550,7 +592,11 @@ impl I2cSlave for Shared {
             state.phase = Phase::Idle;
             return Ack::Nack;
         }
+        if self.block_mask != 0 {
+            state.word = (u64::from(a & self.block_mask) << 8) | (state.word & 0xff);
+        }
         state.phase = match dir {
+            Direction::Write if self.size >= 4096 => Phase::WantHighAddress,
             Direction::Write => Phase::WantWordAddress,
             Direction::Read => Phase::Reading,
         };
@@ -560,13 +606,24 @@ impl I2cSlave for Shared {
     fn write(&self, byte: u8) -> Ack {
         let mut state = self.state.lock();
         match state.phase {
+            Phase::WantHighAddress => {
+                state.word = (u64::from(byte) << 8) & (self.size - 1);
+                state.phase = Phase::WantWordAddress;
+                Ack::Ack
+            }
             Phase::WantWordAddress => {
                 // §4.1, Table 4-2. On the AT24C01D the top bit is a don't care,
                 // which masking to the array size is exactly.
-                state.word = u64::from(byte) & (self.size - 1);
+                state.word = ((state.word & !0xff) | u64::from(byte)) & (self.size - 1);
                 state.page_base = state.word & !(self.page - 1);
                 state.page_touched.fill(false);
-                state.phase = Phase::Writing;
+                // CAT24Cxx Figure 9 strobes WP on the falling SCL edge
+                // before the first data byte. This is the byte boundary.
+                state.phase = if self.size > DEFAULT_SIZE && state.wp.is_high() {
+                    Phase::Protected
+                } else {
+                    Phase::Writing
+                };
                 Ack::Ack
             }
             Phase::Writing => {
@@ -581,7 +638,7 @@ impl I2cSlave for Shared {
                 self.step_write(&mut state);
                 Ack::Ack
             }
-            Phase::Idle | Phase::Reading => Ack::Nack,
+            Phase::Idle | Phase::Reading | Phase::Protected => Ack::Nack,
         }
     }
 
@@ -645,7 +702,7 @@ impl I2cSlave for Shared {
     /// after a data byte, and is timed from where the domain stands then, so
     /// that STOP has to reach the part at its own instant: once a byte is
     /// staged the controller, which asks again before each operation, goes
-    /// edge by edge. `WP` is sampled at the STOP too (§5.5), so a driven one
+    /// edge by edge. A driven `WP` (sampled at STOP or before data)
     /// keeps every edge at its instant.
     fn frame_level(&self) -> bool {
         let state = self.state.lock();
@@ -714,10 +771,47 @@ impl Device for At24c {
         self.wires.reset();
     }
 
+    fn flush(&self) -> Result<()> {
+        let Some(medium) = &self.medium else {
+            return Ok(());
+        };
+        let bytes = {
+            let state = self.shared.state.lock();
+            if !state.dirty {
+                return Ok(());
+            }
+            state.mem.clone()
+        };
+        if medium.is_read_only() {
+            return Err(Error::State(String::from("EEPROM medium is read only")));
+        }
+        medium
+            .write_at(0, &bytes)
+            .map_err(|e| medium::error_at(0, e))?;
+        medium.flush().map_err(|e| medium::error_at(0, e))?;
+        let mut state = self.shared.state.lock();
+        state.dirty = state.mem != bytes;
+        Ok(())
+    }
+
     fn save(&self, w: &mut ChunkWriter<'_>) -> Result<()> {
+        // The existing array field holds the medium's name for a reference
+        // snapshot, as for flash.spinor. Flush before recording the reference.
+        let reference = match &self.medium {
+            Some(m) if m.snapshot() == Snapshot::Reference => {
+                self.flush()?;
+                Some(m.describe())
+            }
+            Some(m) if m.snapshot() == Snapshot::Refuse => {
+                return Err(Error::State(String::from(
+                    "EEPROM medium refuses snapshots",
+                )));
+            }
+            _ => None,
+        };
         let state = self.shared.state.lock();
         w.write_u64(state.ticks)?;
-        w.write_bytes(&state.mem)?;
+        w.write_bytes(reference.as_ref().map_or(&state.mem[..], |s| s.as_bytes()))?;
         w.write_u64(state.word)?;
         w.write_u8(phase_code(state.phase))?;
         w.write_u64(state.page_base)?;
@@ -740,7 +834,28 @@ impl Device for At24c {
 
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
         let ticks = r.read_u64()?;
-        let mem = r.read_bytes()?.to_vec();
+        let contents = r.read_bytes()?;
+        let (mem, referenced) = match &self.medium {
+            Some(m) if m.snapshot() == Snapshot::Reference => {
+                if contents != m.describe().as_bytes() {
+                    return Err(Error::State(String::from(
+                        "wrong EEPROM medium for snapshot",
+                    )));
+                }
+                let mut mem = alloc::vec![0; self.shared.size as usize];
+                m.read_at(0, &mut mem).map_err(|e| medium::error_at(0, e))?;
+                (mem, true)
+            }
+            Some(m) if m.snapshot() == Snapshot::Refuse => {
+                return Err(Error::State(String::from(
+                    "EEPROM medium refuses snapshots",
+                )));
+            }
+            _ if contents.len() as u64 != self.shared.size => {
+                return Err(Error::State(String::from("EEPROM snapshot size mismatch")));
+            }
+            _ => (contents.to_vec(), false),
+        };
         let word = r.read_u64()?;
         let phase = phase_from_code(r.read_u8()?);
         let page_base = r.read_u64()?;
@@ -756,9 +871,8 @@ impl Device for At24c {
 
         {
             let mut state = self.shared.state.lock();
-            if mem.len() == state.mem.len() {
-                state.mem = mem;
-            }
+            state.dirty = !referenced && (state.dirty || state.mem != mem);
+            state.mem = mem;
             state.ticks = ticks;
             state.word = word & (self.shared.size - 1);
             state.phase = phase;
@@ -876,6 +990,8 @@ const fn phase_code(phase: Phase) -> u8 {
         Phase::WantWordAddress => 1,
         Phase::Writing => 2,
         Phase::Reading => 3,
+        Phase::WantHighAddress => 4,
+        Phase::Protected => 5,
     }
 }
 
@@ -885,6 +1001,8 @@ const fn phase_from_code(code: u8) -> Phase {
         1 => Phase::WantWordAddress,
         2 => Phase::Writing,
         3 => Phase::Reading,
+        4 => Phase::WantHighAddress,
+        5 => Phase::Protected,
         _ => Phase::Idle,
     }
 }
@@ -893,7 +1011,7 @@ const fn phase_from_code(code: u8) -> Phase {
 pub static AT24C_CLASS: DeviceClass = DeviceClass {
     name: CLASS_NAME,
     version: STATE_VERSION,
-    summary: "Atmel AT24C01D/02D I2C serial EEPROM: page write, sequential read, \
+    summary: "AT24C and CAT24C I2C serial EEPROM: page write, sequential read, \
               acknowledge polling, write protect",
     properties: &[
         PropertySpec {
@@ -906,13 +1024,13 @@ pub static AT24C_CLASS: DeviceClass = DeviceClass {
             name: "size",
             kind: ValueKind::Uint,
             required: false,
-            summary: "the array in bytes: 128 for an AT24C01D, 256 for an AT24C02D (default 256)",
+            summary: "array size in bytes (default 256, CAT24C04 512, maximum 65536)",
         },
         PropertySpec {
             name: "page",
             kind: ValueKind::Uint,
             required: false,
-            summary: "one page in bytes (default 8, which is what both parts have)",
+            summary: "bytes per page (default determined by the part size)",
         },
         PropertySpec {
             name: "write-ticks",
@@ -924,7 +1042,7 @@ pub static AT24C_CLASS: DeviceClass = DeviceClass {
             name: "image",
             kind: ValueKind::Media,
             required: false,
-            summary: "initial contents; absent means all 0xff, as delivered (§7)",
+            summary: "initial bytes or an exact-size backing medium, default erased",
         },
         PropertySpec {
             name: "bus",
