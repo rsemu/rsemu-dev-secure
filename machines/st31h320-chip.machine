@@ -25,7 +25,7 @@
 # * **CLK_PARK** gates the CRC, NESCRYPT, AES, IART, EDES and code-signature
 #   blocks; a parked block's registers are bad addresses.
 # * **CLK_CTRL** selects a divided AutoRun rate or the external clock.
-#   The CPU, timer and flash models follow that choice.
+#   The CPU, timer, watchdog and flash models follow that choice.
 # * **Not modelled:** individual jitter cycles, standby's power saving (it stops the
 #   clocks and nothing more), RAM parity and scrambling,
 #   flash encryption/EDC, the environmental sensors and NESCRYPT timing.
@@ -76,7 +76,7 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
   object tim1     "st31.timer"    { clock = autorun, clk-gen = clkgen }
   object tim2     "st31.timer"    { clock = autorun, clk-gen = clkgen }
   object tim3     "st31.timer"    { clock = autorun, clk-gen = clkgen }
-  object wdt      "st31.wdt"      { clock = cpuclk }
+  object wdt      "st31.wdt"      { clock = cpuclk, clk-gen = clkgen }
   object crc      "st31.crc"      { }
   object nescrypt "st31.nescrypt" { }
   object aes      "st31.aes"      { clock = cpuclk }

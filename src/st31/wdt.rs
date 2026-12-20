@@ -27,13 +27,19 @@
 //! step-counter update (`step`, from `st31.sec`) re-arms it. Without
 //! `RELOAD_EN`, a `LOAD` write while running is ignored.
 //!
-//! Lazily advanced on the CPU clock domain; STABLE is one tick in two.
+//! With `clk-gen`, STABLE runs at half the AutoRun oscillator frequency.
+//! A standalone watchdog treats its fixed input as AutoRun and divides
+//! it by two locally for STABLE.
 
 use ::core::fmt;
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::sync::Arc;
 
-use rsemu_core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
+use rsemu_core::clock::DomainId;
+use rsemu_core::device::{
+    Device, DeviceClass, ExportId, PropertySpec, RealizeCtx, ResetKind, SinkPin,
+};
 use rsemu_core::error::{BusError, Result};
 use rsemu_core::machine::Instance;
 use rsemu_core::machine::validate::{ClassSchema, PortDir, PropSchema};
@@ -46,6 +52,7 @@ use rsemu_core::sync::{LockRank, Mutex};
 use rsemu_core::value::{Endian, Width};
 use rsemu_core::wire::{Level, Resolve, WireId, WireSource};
 
+use super::clocks::Tree;
 use super::common::{self, Common, Lazy};
 
 /// The class name a machine description writes.
@@ -62,8 +69,10 @@ const CONFIG_RELOAD_CFG: u32 = 1 << 1;
 const CONFIG_CLK_STABLE: u32 = 1 << 8;
 const CONFIG_MASK: u32 = CONFIG_RELOAD_EN | CONFIG_RELOAD_CFG | CONFIG_CLK_STABLE;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct State {
+    /// Bind-time wiring. The clock forest saves the actual rate and phase.
+    clock: Option<(Arc<Tree>, DomainId)>,
     load: u32,
     config: u32,
     running: bool,
@@ -78,6 +87,7 @@ struct State {
 impl State {
     fn reset(tick: u64) -> State {
         State {
+            clock: None,
             load: RESET_LOAD,
             config: 0,
             running: true,
@@ -89,7 +99,7 @@ impl State {
     }
 
     fn per_tick(&self) -> u64 {
-        if self.config & CONFIG_CLK_STABLE != 0 {
+        if self.clock.is_none() && self.config & CONFIG_CLK_STABLE != 0 {
             2
         } else {
             1
@@ -149,6 +159,16 @@ impl Regs {
         self.lazy.publish(st.tick, st.next_event());
     }
 
+    fn select_clock(&self, notify: bool) {
+        let (clock, stable) = {
+            let st = self.state.lock();
+            (st.clock.clone(), st.config & CONFIG_CLK_STABLE != 0)
+        };
+        if let Some((tree, domain)) = clock {
+            tree.select_watchdog(domain, stable, notify);
+        }
+    }
+
     fn fire(&self) {
         let src = self.err.lock().clone();
         if let Some(src) = src {
@@ -202,6 +222,7 @@ impl Regs {
     fn write_reg(&self, offset: u64, value: u32) -> Option<bool> {
         let mut st = self.state.lock();
         let mut fire = false;
+        let old_config = st.config;
         match offset {
             0x00 | 0x10 => {}
             0x04 => {
@@ -231,6 +252,10 @@ impl Regs {
             _ => return None,
         }
         self.publish(&st);
+        if (old_config ^ st.config) & CONFIG_CLK_STABLE != 0 {
+            drop(st);
+            self.select_clock(true);
+        }
         Some(fire)
     }
 }
@@ -286,6 +311,7 @@ impl MemOps for Regs {
 /// The ST31 watchdog.
 #[derive(Debug)]
 pub struct Wdt {
+    generator: Option<String>,
     regs: Arc<Regs>,
     region: RegionRef,
 }
@@ -295,12 +321,18 @@ impl Wdt {
     ///
     /// # Errors
     ///
-    /// An unknown property.
+    /// An unknown property or an invalid clock-generator link.
     pub fn new(props: &Props) -> Result<Wdt> {
         let mut r = props.reader();
+        let generator = r
+            .optional_link("clk-gen")?
+            .map(|l| String::from(l.as_str()));
         r.touch("clock");
         r.finish()?;
-        Ok(Wdt::build())
+        Ok(Wdt {
+            generator,
+            ..Wdt::build()
+        })
     }
 
     /// Build one directly.
@@ -319,10 +351,14 @@ impl Wdt {
             REGISTER_BYTES,
             Arc::clone(&regs) as Arc<dyn MemOps>,
         ));
-        Wdt { regs, region }
+        Wdt {
+            generator: None,
+            regs,
+            region,
+        }
     }
 
-    /// Advance to `tick` of the CPU clock domain.
+    /// Advance to `tick` of the watchdog clock domain.
     pub fn advance_to(&self, tick: u64) {
         self.regs.advance_to(tick);
     }
@@ -340,11 +376,14 @@ impl Wdt {
     fn warm_reset(regs: &Regs, held: bool) {
         let mut st = regs.state.lock();
         *st = State {
+            clock: st.clock.take(),
             frozen: st.frozen,
             running: !held,
             ..State::reset(st.tick)
         };
         regs.publish(&st);
+        drop(st);
+        regs.select_clock(true);
     }
 }
 
@@ -363,7 +402,7 @@ impl Device for Wdt {
     }
 
     fn save(&self, w: &mut ChunkWriter<'_>) -> Result<()> {
-        let st = *self.regs.state.lock();
+        let st = self.regs.state.lock().clone();
         w.write_u32(st.load)?;
         w.write_u32(st.config)?;
         w.write_bool(st.running)?;
@@ -378,6 +417,7 @@ impl Device for Wdt {
         // only calls us on a transition, so an already-high pin stays high.
         let mut live = self.regs.state.lock();
         *live = State {
+            clock: live.clock.clone(),
             load: r.read_u32()? & 0xffff,
             config: r.read_u32()? & CONFIG_MASK,
             running: r.read_bool()?,
@@ -386,8 +426,30 @@ impl Device for Wdt {
             origin: r.read_u64()?,
             tick: r.read_u64()?,
         };
+        // An older board divided CPU ticks locally in STABLE mode.
+        // Its last odd tick is a partial tick of the old source. Start
+        // the new domain from the saved count, without charging it again.
+        if live.clock.is_some() && live.running && live.config & CONFIG_CLK_STABLE != 0 {
+            live.origin = live.tick;
+        }
         self.regs.publish(&live);
+        // Machine::load starts the clock forest at its declared rates.
+        // Cancel an outstanding STABLE selection before the saved clock
+        // chunk is read. A snapshot with no re-rated domains can omit
+        // the entire ratings section.
+        let clock = live.clock.clone();
+        drop(live);
+        if let Some((tree, domain)) = clock {
+            tree.select_watchdog(domain, false, true);
+        }
         Ok(())
+    }
+
+    fn after_load(&self) {
+        // Only now is CLK_CTRL known. Older STABLE snapshots need
+        // the new rate at the next boundary. The scheduler drops a
+        // request matching the saved rate without changing its phase.
+        self.regs.select_clock(true);
     }
 
     fn region(&self, name: &str) -> Option<RegionRef> {
@@ -471,14 +533,34 @@ impl Device for Wdt {
     }
 }
 
-impl Instance for Wdt {}
+impl Instance for Wdt {
+    fn bind(&self, ctx: &rsemu_core::machine::BindCtx<'_>) -> Result<()> {
+        if let Some(name) = &self.generator {
+            let tree = ctx.export_as::<Tree>(name, ExportId::CLOCK_TREE)?;
+            let domain = ctx
+                .domain()
+                .ok_or_else(|| rsemu_core::error::Error::Config {
+                    at: String::from(ctx.path()),
+                    message: String::from("a clocked ST31 watchdog needs a CPU clock domain"),
+                })?;
+            self.regs.state.lock().clock = Some((tree, domain));
+            self.regs.select_clock(false);
+        }
+        Ok(())
+    }
+}
 
 /// The `st31.wdt` device class.
 pub static CLASS: DeviceClass = DeviceClass {
     name: CLASS_NAME,
     version: STATE_VERSION,
     summary: "ST31 watchdog: running out of reset, reloaded by LOAD rewrite or by the step counter",
-    properties: &[],
+    properties: &[PropertySpec {
+        name: "clk-gen",
+        kind: ValueKind::Link,
+        required: false,
+        summary: "ST31 clock generator for selecting CPU or STABLE on a CPU-derived domain",
+    }],
     construct: |props| Ok(Box::new(Wdt::new(props)?)),
 };
 
@@ -506,6 +588,7 @@ pub fn schema() -> ClassSchema {
     common::ports(
         ClassSchema::new(CLASS_NAME)
             .prop(PropSchema::new("clock", ValueKind::Link))
+            .prop(PropSchema::new("clk-gen", ValueKind::Link))
             .region("")
             .region("regs")
             .port("wdg-err", PortDir::Out)
@@ -537,6 +620,24 @@ mod tests {
         poke(&w, 0x08, 2);
         poke(&w, 0x04, 0x1234);
         crate::st31::common::assert_round_trip(&w, &Wdt::build());
+    }
+
+    #[test]
+    fn an_unlinked_stable_clock_preserves_its_divider_across_restore() {
+        let w = Wdt::build();
+        poke(&w, 0x08, 2);
+        poke(&w, 0x0c, CONFIG_CLK_STABLE);
+        poke(&w, 0x04, 10);
+        poke(&w, 0x08, 1);
+        w.advance_to(17);
+        let restored = Wdt::build();
+        common::assert_round_trip(&w, &restored);
+        assert_eq!(peek(&restored, 0), 2);
+        assert_eq!(restored.next_event_tick(), Some(20));
+        restored.advance_to(18);
+        assert_eq!(peek(&restored, 0), 1);
+        restored.advance_to(20);
+        assert!(!restored.running());
     }
 
     #[test]

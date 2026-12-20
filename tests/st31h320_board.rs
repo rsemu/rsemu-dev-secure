@@ -12,6 +12,8 @@
 mod common;
 #[path = "st31h320/signature.rs"]
 mod signature;
+#[path = "st31h320/watchdog.rs"]
+mod watchdog;
 
 use std::sync::Arc;
 
@@ -172,35 +174,6 @@ fn standby_stops_the_clocks_and_a_character_on_io_wakes_it() {
         0x5a,
         "the waking character was received"
     );
-}
-
-#[test]
-fn restoring_standby_keeps_the_watchdog_frozen_until_wake() {
-    use rsemu_core::host::chardev::CharDevice;
-
-    const WDT: u32 = 0x4000_2b00;
-    let mut probe = STANDBY;
-    probe[4..6].copy_from_slice(&[0, 0xbf]); // nop instead of the WDT_STOP store
-    let (mut m, reader) = board_with(&probe);
-    m.step_until(GlobalTime::from_nanos(50_000)).unwrap();
-    m.scheduler().sync_every_lazy_device().unwrap();
-    let before = word(&m, WDT);
-    assert!((1..0xffff).contains(&before));
-    assert_eq!(word(&m, WDT + 0x10), 1);
-    let asleep = m.save().unwrap();
-    // First restore into standby (no input transition), then into a running CPU.
-    for _ in 0..2 {
-        m.load(&asleep).unwrap();
-        m.run_for(GlobalTime::from_nanos(1_000_000)).unwrap();
-        m.scheduler().sync_every_lazy_device().unwrap();
-        assert_eq!(word(&m, WDT), before);
-        assert_eq!(word(&m, 0x2000_1004), 0);
-        reader.write(&[0x5a]);
-        m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
-        m.scheduler().sync_every_lazy_device().unwrap();
-        assert_ne!(word(&m, 0x2000_1004), 0);
-        assert!((1..before).contains(&word(&m, WDT)));
-    }
 }
 
 /// Call each stand-in from Thumb code with three arguments. Store r0 after

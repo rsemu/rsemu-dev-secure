@@ -1,6 +1,6 @@
-//! ST31H320 clock selection. Each output domain is a direct child of
-//! AutoRun. The scheduler retains the phase of a running counter when
-//! CLK_CTRL changes. No oscillator is shared between chip instances.
+//! ST31H320 clock selection. The CPU and timer domains are children
+//! of AutoRun. The watchdog is a child of the CPU clock. No oscillator
+//! is shared between chip instances.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -20,15 +20,23 @@ const JITTER: [u64; 4] = [100, 97, 95, 91];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ratio(u64, u64);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// CPU or timer, using the timer's CLK_SEL encoding.
+    Direct(u32),
+    WatchdogCpu,
+    WatchdogStable,
+}
+
 #[derive(Debug)]
 struct State {
     ctrl: u32,
-    domains: Vec<(DomainId, u32)>,
+    domains: Vec<(DomainId, Source)>,
     control: Option<Arc<ClockControl>>,
     waits: Vec<Arc<AtomicBool>>,
 }
 
-/// Bind-time links from a clock generator to its timers and flash.
+/// Bind-time links from a clock generator to the CPU, counters and flash.
 #[derive(Debug)]
 pub(super) struct Tree {
     autorun: u64,
@@ -68,6 +76,19 @@ impl Tree {
         }
     }
 
+    fn relative_rate(&self, ctrl: u32, source: Source) -> Ratio {
+        match source {
+            Source::Direct(sel) => self.ratio(ctrl, sel),
+            Source::WatchdogCpu => Ratio(1, 1),
+            Source::WatchdogStable => {
+                // Keep the original CPU parent so snapshots retain valid
+                // domain phases. Divide AutoRun/2 by the current CPU rate.
+                let Ratio(n, d) = self.ratio(ctrl, 0);
+                Ratio(d, 2 * n)
+            }
+        }
+    }
+
     /// The same selected frequency used to clock the NVM domain.
     pub(super) fn cpu_rate(&self) -> Rational {
         let Ratio(n, d) = self.ratio(self.state.lock().ctrl, 0);
@@ -94,7 +115,7 @@ impl Tree {
             (state.domains.clone(), state.ctrl)
         };
         for (id, source) in domains {
-            let Ratio(n, d) = self.ratio(ctrl, source);
+            let Ratio(n, d) = self.relative_rate(ctrl, source);
             control.request(id, n, d);
         }
     }
@@ -116,9 +137,9 @@ impl Tree {
             (state.control.clone(), state.domains.clone())
         };
         if let Some(control) = control {
-            let Ratio(n, d) = self.ratio(ctrl, 0);
             for (id, source) in domains {
-                if source == 0 {
+                if matches!(source, Source::Direct(0) | Source::WatchdogStable) {
+                    let Ratio(n, d) = self.relative_rate(ctrl, source);
                     control.request(id, n, d);
                 }
             }
@@ -126,6 +147,19 @@ impl Tree {
     }
 
     pub(super) fn select(&self, domain: DomainId, source: u32, notify: bool) {
+        self.set_source(domain, Source::Direct(source), notify);
+    }
+
+    pub(super) fn select_watchdog(&self, domain: DomainId, stable: bool, notify: bool) {
+        let source = if stable {
+            Source::WatchdogStable
+        } else {
+            Source::WatchdogCpu
+        };
+        self.set_source(domain, source, notify);
+    }
+
+    fn set_source(&self, domain: DomainId, source: Source, notify: bool) {
         let (control, ctrl) = {
             let mut state = self.state.lock();
             if let Some((_, sel)) = state.domains.iter_mut().find(|(id, _)| *id == domain) {
@@ -139,7 +173,7 @@ impl Tree {
             (state.control.clone(), state.ctrl)
         };
         if notify && let Some(control) = control {
-            let Ratio(n, d) = self.ratio(ctrl, source);
+            let Ratio(n, d) = self.relative_rate(ctrl, source);
             control.request(domain, n, d);
         }
     }
