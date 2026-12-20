@@ -339,9 +339,11 @@ impl Wdt {
     /// deadline starts.
     fn warm_reset(regs: &Regs, held: bool) {
         let mut st = regs.state.lock();
-        let tick = st.tick;
-        *st = State::reset(tick);
-        st.running = !held;
+        *st = State {
+            frozen: st.frozen,
+            running: !held,
+            ..State::reset(st.tick)
+        };
         regs.publish(&st);
     }
 }
@@ -371,17 +373,19 @@ impl Device for Wdt {
     }
 
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
-        let st = State {
+        // Standby is a level on a wire saved in the machine snapshot.
+        // Keep its current value until the wire is restored. The input pin
+        // only calls us on a transition, so an already-high pin stays high.
+        let mut live = self.regs.state.lock();
+        *live = State {
             load: r.read_u32()? & 0xffff,
             config: r.read_u32()? & CONFIG_MASK,
             running: r.read_bool()?,
-            frozen: false,
+            frozen: live.frozen,
             val: r.read_u32()? & 0xffff,
             origin: r.read_u64()?,
             tick: r.read_u64()?,
         };
-        let mut live = self.regs.state.lock();
-        *live = st;
         self.regs.publish(&live);
         Ok(())
     }
