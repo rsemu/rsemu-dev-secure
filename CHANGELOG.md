@@ -10,6 +10,18 @@ rsemu 0.0.29. For the history of this code before 0.1.0, see
 [rsemu's changelog](https://github.com/rsemu/rsemu/blob/master/CHANGELOG.md).
 
 ## [Unreleased]
+## [0.2.8](https://github.com/rsemu/rsemu-dev-secure/compare/v0.2.7...v0.2.8) - 2026-12-20
+
+### Added
+
+- *(st31)* schedule AES and EDES completion on the device clock
+- *(st31)* charge flash read wait states above 15 MHz
+- *(st31)* model flash driver state and system information calls
+- *(at24c)* support CAT24C04 through CAT24C512 and persistent media
+
+### Fixed
+
+- *(st31h320)* wire the SC000 interrupt count, multiplier and device clocks
 ## [0.2.7](https://github.com/rsemu/rsemu-dev-secure/compare/v0.2.6...v0.2.7) - 2026-12-14
 
 ### Fixed
