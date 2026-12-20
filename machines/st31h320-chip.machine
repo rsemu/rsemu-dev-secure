@@ -28,8 +28,7 @@
 #   The CPU, timer and flash models follow that choice.
 # * **Not modelled:** individual jitter cycles, standby's power saving (it stops the
 #   clocks and nothing more), RAM parity and scrambling,
-#   flash encryption/EDC, the environmental sensors, the code signature's
-#   CRC, and NESCRYPT timing.
+#   flash encryption/EDC, the environmental sensors and NESCRYPT timing.
 #
 # Arguments:
 #
@@ -62,6 +61,7 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
     clock         = cpuclk
     space         = mem
     sys-image     = sys
+    signature     = cs
     part          = "sc000"
     priority-bits = 2
     irq-lines     = 9

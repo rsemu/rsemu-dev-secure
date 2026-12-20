@@ -101,6 +101,7 @@ pub struct Core {
     inner: Arc<ArmV7m>,
     driver: Mutex<Driver>,
     synthetic_table: bool,
+    signature: Option<alloc::string::String>,
 }
 
 impl Core {
@@ -114,6 +115,7 @@ impl Core {
     pub fn new(props: &Props) -> Result<Core> {
         let mut arm = props.clone();
         arm.remove("sys-image");
+        arm.remove("signature");
         let synthetic_table = props
             .reader()
             .optional_media("sys-image")?
@@ -121,6 +123,10 @@ impl Core {
         Ok(Core {
             inner: Arc::new(ArmV7m::from_props(&arm)?),
             synthetic_table,
+            signature: props
+                .reader()
+                .optional_link("signature")?
+                .map(|link| link.as_str().into()),
             driver: Mutex::with_rank(LockRank::DEVICE, Driver::default()),
         })
     }
@@ -337,7 +343,13 @@ impl Device for Core {
 
 impl Instance for Core {
     fn bind(&self, ctx: &BindCtx<'_>) -> Result<()> {
-        self.inner.bind(ctx)
+        self.inner.bind(ctx)?;
+        if let Some(name) = &self.signature {
+            let observer =
+                ctx.export_as::<super::regfile::Regs>(name, super::regfile::SIGNATURE)?;
+            self.inner.set_observer(Some(observer));
+        }
+        Ok(())
     }
 }
 
@@ -346,12 +358,20 @@ pub static CLASS: DeviceClass = DeviceClass {
     name: CLASS_NAME,
     version: 2,
     summary: "ST31 SC000 core: cpu.arm.v7m with the stand-in vendor entry points serviced in Rust",
-    properties: &[PropertySpec {
-        name: "sys-image",
-        kind: ValueKind::Media,
-        required: false,
-        summary: "the same optional system area image as st31.nvm, disabling table stand-ins when supplied",
-    }],
+    properties: &[
+        PropertySpec {
+            name: "signature",
+            kind: ValueKind::Link,
+            required: false,
+            summary: "ST31 code and data signature unit observing this core",
+        },
+        PropertySpec {
+            name: "sys-image",
+            kind: ValueKind::Media,
+            required: false,
+            summary: "the same optional system area image as st31.nvm, disabling table stand-ins when supplied",
+        },
+    ],
     construct: |props| Ok(Box::new(Core::new(props)?)),
 };
 
@@ -394,6 +414,7 @@ pub fn schema() -> ClassSchema {
     let mut s = rsemu_cpu_arm::v7m::schema();
     s.class = alloc::string::String::from(CLASS_NAME);
     s.prop(PropSchema::new("sys-image", ValueKind::Media))
+        .prop(PropSchema::new("signature", ValueKind::Link))
 }
 
 #[cfg(test)]

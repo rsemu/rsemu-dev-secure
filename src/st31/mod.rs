@@ -19,7 +19,7 @@
 //! | `st31.edes` | [`edes`] | the DES/3DES engine |
 //! | `st31.nescrypt` | [`nescrypt`] | the NESCRYPT big-number coprocessor and its RAM |
 //! | `st31.iart` | [`iart`] | the ISO 7816 IART on IO0, as a byte-level uart link |
-//! | `st31.clk`, `st31.sysinfo`, `st31.stby`, `st31.cs` | [`regfile`] | the register files that only hold state |
+//! | `st31.clk`, `st31.sysinfo`, `st31.stby`, `st31.cs` | [`regfile`] | clock, system, standby and code/data signature registers |
 //!
 //! [`common`] and [`sysarea`] are helpers: the shared register/pin plumbing,
 //! and the stand-in system area used when a board has no image of it.

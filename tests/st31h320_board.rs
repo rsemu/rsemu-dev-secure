@@ -10,6 +10,8 @@
 #![cfg(feature = "machine-st31h320")]
 
 mod common;
+#[path = "st31h320/signature.rs"]
+mod signature;
 
 use std::sync::Arc;
 

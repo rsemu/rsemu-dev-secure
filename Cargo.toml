@@ -159,10 +159,10 @@ dev-st25r3916 = ["dep:rsemu-bus", "rsemu-bus/bus-i2c"]
 # needed), the boot ROM and flash with its controller, the security controller
 # (resets, TRNG, address errors), three timers, the watchdog, CRC, AES, DES/3DES
 # (EDES), the NESCRYPT big-number coprocessor, the ISO 7816 IART on a uart link,
-# and the register files that only hold state. Written from hardware notes and
+# the code/data signature unit and system registers. Written from hardware notes and
 # measurements on an ST31H320; docs/platforms/st31h320.md has the account. Needs
 # the ARMv6-M core and `bus-uart`, and pulls `purecrypto` for AES and DES.
-dev-st31 = ["rsemu-cpu-arm", "rsemu-cpu-arm/cpu-arm-v6m", "dep:rsemu-bus", "rsemu-bus/bus-uart", "dep:purecrypto", "rsemu-cpu-arm/cpu-arm-v7m"]
+dev-st31 = ["rsemu-cpu-arm", "rsemu-cpu-arm/cpu-arm-v7m-observe", "rsemu-cpu-arm/cpu-arm-v6m", "dep:rsemu-bus", "rsemu-bus/bus-uart", "dep:purecrypto", "rsemu-cpu-arm/cpu-arm-v7m"]
 
 # The Tropic Square TROPIC01 secure element (src/dev/tropic/tropic01.rs), on
 # SPI: the part the Trezor Safe 7 pairs with an OPTIGA Trust M. The L1

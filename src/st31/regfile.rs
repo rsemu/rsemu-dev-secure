@@ -1,11 +1,9 @@
-//! The ST31's plain register blocks: `st31.clk`, `st31.sysinfo`,
+//! The ST31 register blocks: `st31.clk`, `st31.sysinfo`,
 //! `st31.stby` and `st31.cs`.
 //!
-//! These four are registers with access rules and no engine behind them, so
-//! one table-driven implementation serves all of them: each register has a
-//! reset value, the bits software may write, the bits that are cleared by
-//! writing 0 (`rc`), the bits that can only be set (`rs`), and whether a warm
-//! reset keeps it.
+//! All four share a table of register access rules. Each entry specifies
+//! its reset value, writable bits, bits cleared by writing zero (`rc`),
+//! bits that can only be set (`rs`) and retention across warm reset.
 //!
 //! # `st31.clk` — clock generator, sensors, power (`0x4000_5580`)
 //!
@@ -60,14 +58,13 @@
 //!
 //! # `st31.cs` — code/data signature unit (`0x3000_0000`)
 //!
-//! the notes' security chapter. The registers, with their enable/disable semantics: a
-//! write to `CS_SIGN_EN` sets `CS_EN` (which it reads back), a write to
-//! `CS_SIGN_DIS` clears it (it reads 0, observed); `CS_SIGN_CODE`,
-//! `CS_GLOBAL_SIGN` and `CS_SIGN_DATA` are writable only while disabled.
-//! **The signature itself is not computed**: it is a CRC over the instruction
-//! stream the core executes, and the core offers no hook for one. Firmware
-//! that checks a signature will see the initial value. The unit is parked out
-//! of reset (`CLK_PARK[31]`).
+//! `CS_SIGN_EN` and `CS_SIGN_DIS` start and stop accumulation on any
+//! write. `CS_SIGN_CODE`, `CS_GLOBAL_SIGN` and `CS_SIGN_DATA` are writable
+//! only while disabled. The CPU's `signature` link supplies instruction,
+//! transfer and exception events to the unit. The unit is parked
+//! out of reset (`CLK_PARK[31]`).
+
+pub(crate) mod signature;
 
 use ::core::fmt;
 use alloc::boxed::Box;
@@ -267,7 +264,11 @@ pub static CS: Layout = Layout {
     gated: true,
 };
 
-struct Regs {
+/// The SC000 signature monitor handle.
+pub(super) const SIGNATURE: ExportId = ExportId(0x8f31);
+
+pub(super) struct Regs {
+    cs_owner: signature::Owner,
     tree: Option<Arc<Tree>>,
     layout: &'static Layout,
     common: Arc<Common>,
@@ -348,6 +349,7 @@ impl Regs {
     fn reset(&self, warm: bool) {
         {
             let mut values = self.values.lock();
+            self.cs_owner.disable();
             for (v, spec) in values.iter_mut().zip(self.layout.regs) {
                 if !(warm && spec.warm_keeps) {
                     *v = spec.reset;
@@ -395,6 +397,7 @@ impl MemOps for Regs {
             let mut values = self.values.lock();
             match spec.special {
                 Special::CsEnable => {
+                    self.cs_owner.enable();
                     values[i] = 1;
                     // "cleared at next enable"
                     if let Some(stat) = self.index(0x0c) {
@@ -402,6 +405,7 @@ impl MemOps for Regs {
                     }
                 }
                 Special::CsDisable => {
+                    self.cs_owner.disable();
                     if let Some(en) = self.index(0x00) {
                         values[en] = 0;
                     }
@@ -432,7 +436,7 @@ impl MemOps for Regs {
     }
 }
 
-/// One of the plain register blocks.
+/// One of the ST31 register blocks.
 #[derive(Debug)]
 pub struct RegFile {
     cpu_domain: Option<String>,
@@ -454,6 +458,7 @@ impl RegFile {
         ext: u64,
     ) -> RegFile {
         let regs = Arc::new(Regs {
+            cs_owner: signature::Owner::new(),
             tree: (layout.class == CLK.class).then(|| Arc::new(Tree::new(autorun, ext))),
             layout,
             common: Arc::new(Common::new()),
@@ -523,8 +528,12 @@ impl Device for RegFile {
     }
 
     fn save(&self, w: &mut ChunkWriter<'_>) -> Result<()> {
-        for v in self.regs.values.lock().iter() {
+        let values = self.regs.values.lock();
+        for v in values.iter() {
             w.write_u32(*v)?;
+        }
+        if self.regs.layout.class == CS.class {
+            self.regs.cs_owner.save(w)?;
         }
         Ok(())
     }
@@ -532,8 +541,12 @@ impl Device for RegFile {
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
         {
             let mut values = self.regs.values.lock();
-            for v in values.iter_mut() {
-                *v = r.read_u32()?;
+            if self.regs.layout.class == CS.class {
+                self.regs.cs_owner.restore(&mut values, r)?;
+            } else {
+                for v in values.iter_mut() {
+                    *v = r.read_u32()?;
+                }
             }
         }
         self.regs.drive_parks();
@@ -544,6 +557,9 @@ impl Device for RegFile {
     }
 
     fn export(&self, which: ExportId) -> Option<Export> {
+        if which == SIGNATURE && self.regs.layout.class == CS.class {
+            return Some(Export::Opaque(self.regs.clone()));
+        }
         if which == ExportId::CLOCK_TREE
             && let Some(tree) = &self.regs.tree
         {
@@ -651,11 +667,11 @@ impl Instance for RegFile {
 }
 
 macro_rules! class {
-    ($static:ident, $layout:ident, $summary:literal $(, $prop:expr)*) => {
+    ($static:ident, $layout:ident, $version:literal, $summary:literal $(, $prop:expr)*) => {
         /// The device class.
         pub static $static: DeviceClass = DeviceClass {
             name: $layout.class,
-            version: 1,
+            version: $version,
             summary: $summary,
             properties: &[$($prop),*],
             construct: |props| Ok(Box::new(RegFile::new(&$layout, props)?)),
@@ -666,6 +682,7 @@ macro_rules! class {
 class!(
     CLK_CLASS,
     CLK,
+    1,
     "ST31 clock generator, sensor and power registers, and CLK_PARK's park outputs",
     PropertySpec {
         name: "clk-cpu",
@@ -689,17 +706,20 @@ class!(
 class!(
     SYSINFO_CLASS,
     SYSINFO,
+    1,
     "ST31 system information: SYS_DIS_IP, SYS_MEM_SIZE and the IART pads"
 );
 class!(
     STBY_CLASS,
     STBY,
+    1,
     "ST31 standby control: wake-up status and sources"
 );
 class!(
     CS_CLASS,
     CS,
-    "ST31 code/data signature unit registers (the signature is not computed)"
+    2,
+    "ST31 code and data CRCs with conditional branch accumulation"
 );
 
 const ALL: [(&DeviceClass, &Layout); 4] = [
@@ -784,6 +804,7 @@ pub fn park_port(bit: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod signature;
     use super::*;
 
     fn peek(r: &RegFile, off: u64) -> u32 {
