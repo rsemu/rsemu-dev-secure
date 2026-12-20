@@ -26,7 +26,7 @@
 //! `side`), the same one rsemu's STM32 USART takes in Smartcard mode, so a
 //! board puts the reader's USART on the other end. A frame is a byte: the
 //! link carries no bits, so parity errors, T=0 error signalling and
-//! repetition and bit-banging through `IART_IO` are not modelled. The
+//! repetition are not modelled. The
 //! link carries the eight data levels in direct (LSB-first) order.
 //! With `CTRL.CONV` set, the shifter reverses and complements them
 //! (ISO/IEC 7816-3, initial character TS and coding conventions).
@@ -34,6 +34,11 @@
 //! Nothing leaves the chip unless `SEC_IO.IO_EN_OUT` is set
 //! (the notes' system/IO chapter): the `io-en` input carries it from
 //! [`st31.sec`](super::sec). A byte sent while it is low is lost.
+//!
+//! In software mode (`RUN = 0`), `io0-in` samples the reader, `io0-out`
+//! is an open-drain output and `clk-pad` samples the external clock.
+//! An unconnected input reads high. These pins are optional and separate
+//! from the byte stream. The clock domain still supplies character timing.
 //!
 //! # Time
 //!
@@ -105,13 +110,15 @@ use rsemu_core::space::{
 use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
 use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
 use rsemu_core::value::{Endian, Width};
-use rsemu_core::wire::{Level, Resolve, WireId, WireSource};
+use rsemu_core::wire::{Drive, Level, Resolve, WireId, WireSource};
 
 use super::common::{self, Common, Lazy};
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "st31.iart";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
+/// Wake on a falling IO edge with a high CLK in software mode.
+const WAKEUP_CFG: u32 = 1 << 2;
 /// The decoded register window.
 pub const REGISTER_BYTES: u64 = 0x38;
 /// The RAM buffer.
@@ -170,6 +177,8 @@ struct State {
     tx_size: u32,
     tx_index: u32,
     io: u32,
+    io_in: bool,
+    clk_pad: bool,
     pad: u32,
     /// A buffer transmission is in progress.
     tx_active: bool,
@@ -208,6 +217,8 @@ impl Default for State {
             tx_size: 0,
             tx_index: 0,
             io: 1,
+            io_in: true,
+            clk_pad: true,
             pad: 1,
             tx_active: false,
             shifter: None,
@@ -327,6 +338,7 @@ struct Regs {
     ram: Arc<RamStore>,
     lazy: Lazy,
     link: Option<Arc<LinkEnd>>,
+    io_out: Mutex<Option<WireSource>>,
     io_en: AtomicBool,
     /// Whether anything drives `io-en`; an undriven input reads high.
     io_en_wired: AtomicBool,
@@ -344,6 +356,46 @@ impl fmt::Debug for Regs {
 impl Regs {
     fn can_drive(&self) -> bool {
         !self.io_en_wired.load(Ordering::Relaxed) || self.io_en.load(Ordering::Relaxed)
+    }
+
+    fn released(&self, st: &State) -> bool {
+        st.running() || !self.can_drive() || st.io != 0
+    }
+
+    fn drive_io(&self) {
+        let out = self.io_out.lock().clone();
+        if let Some(out) = out {
+            let released = self.released(&self.state.lock());
+            out.drive(Drive::open_drain(Level::from_bool(released)));
+        }
+    }
+
+    fn pad_input(&self, clock: bool, high: bool) {
+        let wake = {
+            let mut st = self.state.lock();
+            if clock {
+                st.clk_pad = high;
+                return;
+            }
+            let falling = st.io_in && !high;
+            st.io_in = high;
+            falling
+                && st.clk_pad
+                && st.pad & WAKEUP_CFG != 0
+                && !st.running()
+                && self.released(&st)
+                && !self.common.parked()
+        };
+        if wake {
+            self.pulse_wake();
+        }
+    }
+
+    fn pulse_wake(&self) {
+        let src = self.wake.lock().clone();
+        if let Some(src) = src {
+            src.pulse(Level::High);
+        }
     }
 
     /// Load the next byte into the free shifter, at `at`.
@@ -499,10 +551,7 @@ impl Regs {
         };
         self.drive_rx_active(receiving);
         if wake {
-            let src = self.wake.lock().clone();
-            if let Some(src) = src {
-                src.pulse(Level::High);
-            }
+            self.pulse_wake();
         }
         let src = self.irq.lock().clone();
         if let Some(src) = src {
@@ -523,7 +572,9 @@ impl Regs {
     fn read_reg(&self, offset: u64, debug: bool) -> Option<u32> {
         let mut st = self.state.lock();
         Some(match offset {
-            0x00 => 0xfffe | (st.io & 1),
+            0x00 => {
+                0xfffa | (u32::from(st.clk_pad) << 2) | u32::from(st.io_in && self.released(&st))
+            }
             0x04 => st.cwt,
             0x08 => st.ctrl,
             0x0c => st.irq_en,
@@ -556,7 +607,11 @@ impl Regs {
         let mut st = self.state.lock();
         let now = st.tick;
         match offset {
-            0x00 => st.io = value & 1,
+            0x00 => {
+                if !st.running() && self.can_drive() {
+                    st.io = value & 1;
+                }
+            }
             0x04 => {
                 st.cwt = value & 0xff;
                 if st.cwt == 0 {
@@ -629,7 +684,7 @@ impl Regs {
             }
             0x2c => st.tx_size = value & 0x1ff,
             0x30 => st.tx_index = value & 0x1ff,
-            0x34 => st.pad = value & 0x7,
+            0x34 => st.pad = value & 0x5,
             _ => return false,
         }
         self.publish(&st);
@@ -671,6 +726,9 @@ impl MemOps for Regs {
             self.advance_to(at);
         }
         let res = if self.write_reg(offset, common::word(src)) {
+            if matches!(offset, 0x00 | 0x08) {
+                self.drive_io();
+            }
             self.drive_irq();
             Ok(())
         } else {
@@ -733,6 +791,7 @@ impl Iart {
             ram: Arc::clone(&ram),
             lazy: Lazy::new(),
             link,
+            io_out: Mutex::with_rank(LockRank::WIRE, None),
             io_en: AtomicBool::new(false),
             io_en_wired: AtomicBool::new(false),
             irq: Mutex::with_rank(LockRank::WIRE, None),
@@ -764,10 +823,13 @@ impl Iart {
             *st = State {
                 tick,
                 looked: tick,
+                io_in: st.io_in,
+                clk_pad: st.clk_pad,
                 ..State::default()
             };
             regs.publish(&st);
         }
+        regs.drive_io();
         regs.drive_irq();
     }
 }
@@ -823,7 +885,9 @@ impl Device for Iart {
         let mut ram = [0u8; RAM_BYTES as usize];
         let _ = self.regs.ram.read_at(0, &mut ram);
         w.write_bytes(&ram)?;
-        rsemu_bus::uart::save_in_flight(self.regs.link.as_deref(), w)
+        rsemu_bus::uart::save_in_flight(self.regs.link.as_deref(), w)?;
+        w.write_bool(st.io_in)?;
+        w.write_bool(st.clk_pad)
     }
 
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
@@ -878,12 +942,15 @@ impl Device for Iart {
         }
         let _ = self.regs.ram.write_at(0, ram);
         rsemu_bus::uart::load_in_flight(self.regs.link.as_deref(), r)?;
+        st.io_in = r.read_bool()?;
+        st.clk_pad = r.read_bool()?;
         let mut live = self.regs.state.lock();
         *live = st;
         self.regs.publish(&live);
         let receiving = live.receiving();
         drop(live);
-        // Reconstruct the level without replaying a start bit.
+        // Reconstruct the levels without replaying a start bit.
+        self.regs.drive_io();
         self.regs.drive_rx_active(receiving);
         Ok(())
     }
@@ -897,6 +964,10 @@ impl Device for Iart {
     }
 
     fn connect(&self, port: &str, source: WireSource) -> Result<()> {
+        if port == "io0-out" {
+            *self.regs.io_out.lock() = Some(source);
+            return Ok(());
+        }
         if port == "irq" {
             *self.regs.irq.lock() = Some(source);
             return Ok(());
@@ -915,6 +986,8 @@ impl Device for Iart {
     fn announce(&self, port: &str) {
         if port == "irq" {
             self.regs.drive_irq();
+        } else if port == "io0-out" {
+            self.regs.drive_io();
         } else if port == "rx-active" {
             let receiving = self.regs.state.lock().receiving();
             self.regs.drive_rx_active(receiving);
@@ -922,6 +995,29 @@ impl Device for Iart {
     }
 
     fn sink(&self, port: &str, sources: &[WireId]) -> Option<SinkPin> {
+        if matches!(port, "io0-in" | "clk-pad") {
+            let clock = port == "clk-pad";
+            // A wired source starts low until the realizer announces it.
+            // An absent one leaves the pad pulled up.
+            {
+                let mut st = self.regs.state.lock();
+                if clock {
+                    st.clk_pad = sources.is_empty();
+                } else {
+                    st.io_in = sources.is_empty();
+                }
+            }
+            let weak = Arc::downgrade(&self.regs);
+            return Some(self.regs.common.input(
+                sources,
+                Resolve::Or,
+                Arc::new(move |high| {
+                    if let Some(regs) = weak.upgrade() {
+                        regs.pad_input(clock, high);
+                    }
+                }),
+            ));
+        }
         if port == "io-en" {
             self.regs
                 .io_en_wired
@@ -933,6 +1029,7 @@ impl Device for Iart {
                 Arc::new(move |high| {
                     if let Some(regs) = weak.upgrade() {
                         regs.io_en.store(high, Ordering::Relaxed);
+                        regs.drive_io();
                     }
                 }),
             ));
@@ -973,6 +1070,19 @@ impl Device for Iart {
 }
 
 impl Instance for Iart {}
+
+/// Add pulled-up input pads to older snapshots.
+///
+/// # Errors
+///
+/// Returns an error if the migration was already registered.
+pub fn migrations(steps: &mut rsemu_core::state::Migrations) -> Result<()> {
+    steps.register(CLASS_NAME, 1, |r, out| {
+        out.extend_from_slice(r.take(r.remaining())?);
+        out.write_bool(true)?;
+        out.write_bool(true)
+    })
+}
 
 /// The `st31.iart` device class.
 pub static CLASS: DeviceClass = DeviceClass {
@@ -1028,6 +1138,9 @@ pub fn schema() -> ClassSchema {
             .port("irq", PortDir::Out)
             .port("wake", PortDir::Out)
             .port("rx-active", PortDir::Out)
+            .port("io0-in", PortDir::In)
+            .port("io0-out", PortDir::Out)
+            .port("clk-pad", PortDir::In)
             .port("io-en", PortDir::In),
         true,
     )
@@ -1035,6 +1148,7 @@ pub fn schema() -> ClassSchema {
 
 #[cfg(test)]
 mod tests {
+    mod pads;
     use super::*;
     use rsemu_bus::uart::UartLink;
 
