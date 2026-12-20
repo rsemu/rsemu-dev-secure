@@ -3,15 +3,20 @@
 //! | Module | Feature | Covers |
 //! | --- | --- | --- |
 //! | [`at24c`](https://docs.rs/rsemu-dev-secure/latest/rsemu_dev_secure/atmel/at24c/) | `dev-at24c` | AT24C01D/02D and CAT24C04–512 I²C serial EEPROMs |
-//! | [`atecc`] | `dev-atecc` | the ATECC508A/608A/608B CryptoAuthentication secure element |
+//! | `ataes132a` | `dev-ataes132a` | ATAES132A standard SPI and I²C EEPROM transactions |
+//! | `atecc` | `dev-atecc` | the ATECC508A/608A/608B CryptoAuthentication secure element |
 //!
-//! `no_std + alloc`. [`at24c`](https://docs.rs/rsemu-dev-secure/latest/rsemu_dev_secure/atmel/at24c/) has no dependencies; [`atecc`] is the one thing
+//! `no_std + alloc`. [`at24c`](https://docs.rs/rsemu-dev-secure/latest/rsemu_dev_secure/atmel/at24c/) has no dependencies; `atecc` is the one thing
 //! here that does — `purecrypto`, for SHA-256, HMAC, AES-128 and P-256, which
 //! is what a secure element is made of.
 
 #[cfg(feature = "dev-at24c")]
 #[cfg_attr(docsrs, doc(cfg(feature = "dev-at24c")))]
 pub mod at24c;
+
+#[cfg(feature = "dev-ataes132a")]
+#[cfg_attr(docsrs, doc(cfg(feature = "dev-ataes132a")))]
+pub mod ataes132a;
 
 #[cfg(feature = "dev-atecc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "dev-atecc")))]
@@ -27,6 +32,8 @@ use rsemu_core::error::Result;
 pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
     #[cfg(feature = "dev-at24c")]
     at24c::register(registry)?;
+    #[cfg(feature = "dev-ataes132a")]
+    ataes132a::register(registry)?;
     #[cfg(feature = "dev-atecc")]
     atecc::register(registry)?;
     let _ = registry;
@@ -41,6 +48,8 @@ pub fn register(registry: &mut rsemu_core::Registry) -> Result<()> {
 pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
     #[cfg(feature = "dev-at24c")]
     at24c::bind(bindings)?;
+    #[cfg(feature = "dev-ataes132a")]
+    ataes132a::bind(bindings)?;
     #[cfg(feature = "dev-atecc")]
     atecc::bind(bindings)?;
     let _ = bindings;
@@ -56,6 +65,8 @@ pub fn schemas() -> alloc::vec::Vec<rsemu_core::machine::validate::ClassSchema> 
     alloc::vec![
         #[cfg(feature = "dev-at24c")]
         at24c::schema(),
+        #[cfg(feature = "dev-ataes132a")]
+        ataes132a::schema(),
         #[cfg(feature = "dev-atecc")]
         atecc::schema(),
     ]

@@ -13,8 +13,19 @@ extern crate alloc;
 /// Package version of this crate, for recording the build alongside a snapshot.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[cfg(any(feature = "dev-at24c", feature = "dev-atecc"))]
-#[cfg_attr(docsrs, doc(cfg(any(feature = "dev-at24c", feature = "dev-atecc"))))]
+#[cfg(any(
+    feature = "dev-at24c",
+    feature = "dev-atecc",
+    feature = "dev-ataes132a"
+))]
+#[cfg_attr(
+    docsrs,
+    doc(cfg(any(
+        feature = "dev-at24c",
+        feature = "dev-atecc",
+        feature = "dev-ataes132a"
+    )))
+)]
 pub mod atmel;
 
 #[cfg(feature = "dev-optiga")]
@@ -60,7 +71,11 @@ pub mod machines;
 #[allow(unused_variables)]
 pub fn register(c: &mut rsemu_core::machine::Catalog) -> rsemu_core::Result<()> {
     c.versioned_family("dev-secure", crate::VERSION, |c| {
-        #[cfg(any(feature = "dev-at24c", feature = "dev-atecc"))]
+        #[cfg(any(
+            feature = "dev-at24c",
+            feature = "dev-atecc",
+            feature = "dev-ataes132a"
+        ))]
         c.add_classes(
             crate::atmel::register,
             crate::atmel::bind,

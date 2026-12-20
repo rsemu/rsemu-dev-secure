@@ -51,6 +51,9 @@ default = ["std"]
 # acknowledge polling, timed writes and an optional persistent medium.
 dev-at24c = ["dep:rsemu-bus", "rsemu-bus/bus-i2c", "rsemu-core/dev-medium"]
 
+# ATAES132A standard EEPROM commands, with SPI or I2C selected by the board.
+dev-ataes132a = ["dep:rsemu-bus", "rsemu-bus/bus-spi", "rsemu-bus/bus-i2c"]
+
 # The Microchip ATECC508A / ATECC608A / ATECC608B CryptoAuthentication secure
 # element (src/dev/atmel/atecc.rs): the part that sits behind the "secure
 # element" footprint on a very large number of boards, and the first device
