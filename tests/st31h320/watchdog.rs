@@ -166,3 +166,48 @@ fn consecutive_loads_do_not_carry_a_pending_stable_clock_into_cpu_mode() {
     assert_eq!(rate(&m), Rational::integer(27_500_000));
     assert!((before - after).abs_diff(550) <= 1);
 }
+
+#[test]
+fn step_reload_needs_an_accepted_update_and_both_reload_bits() {
+    const SEC_ICR: u32 = 0x4000_218c;
+    const SEC_CTRL: u32 = 0x4000_2190;
+    const STEP: u32 = 0x4000_21ac;
+    const CLEAR_EN: u32 = STEP + 4;
+    const STEP_ERR: u32 = 1 << 27;
+    const RELOAD: u32 = 1;
+    const BY_STEP: u32 = 2;
+    const PERIOD: u32 = 0x4000;
+    for config in [
+        0,
+        RELOAD,
+        BY_STEP,
+        RELOAD | BY_STEP,
+        STABLE | RELOAD | BY_STEP,
+    ] {
+        let (mut m, _) = board_with(&[0xfe, 0xe7]); // b .
+        count_at(&mut m, 10_000);
+        set_word(&m, SEC_CTRL, 1); // NMI on a wrong step, keeping the live counter
+        start(&m, config, PERIOD);
+        let reload = config & (RELOAD | BY_STEP) == RELOAD | BY_STEP;
+        assert_eq!(word(&m, STEP), 0x7ff);
+
+        // Both an increment and an armed clear pulse the STEP wire.
+        for (ns, expected) in [(30_000, 0xfff), (50_000, 0)] {
+            let before = count_at(&mut m, ns);
+            assert!((1..PERIOD).contains(&before));
+            if expected == 0 {
+                set_word(&m, CLEAR_EN, 1);
+                assert_eq!(word(&m, WDT), before, "arming alone");
+            }
+            set_word(&m, STEP, 0xfff);
+            assert_eq!(word(&m, STEP), expected);
+            assert_eq!(word(&m, SEC_ICR) & STEP_ERR, 0);
+            assert_eq!(word(&m, WDT), if reload { PERIOD } else { before });
+        }
+        let before = count_at(&mut m, 70_000);
+        set_word(&m, STEP, 2); // from zero only 1 is accepted
+        assert_eq!(word(&m, STEP), 0);
+        assert_eq!(word(&m, SEC_ICR) & STEP_ERR, STEP_ERR);
+        assert_eq!(word(&m, WDT), before, "rejected step");
+    }
+}
