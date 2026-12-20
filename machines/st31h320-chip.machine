@@ -27,7 +27,7 @@
 # * **CLK_CTRL** selects a divided AutoRun rate or the external clock.
 #   The CPU, timer, watchdog and flash models follow that choice.
 # * **Not modelled:** individual jitter cycles, standby's power saving (it stops the
-#   clocks and nothing more), RAM parity and scrambling,
+#   clocks and nothing more), RAM scrambling,
 #   flash encryption/EDC, the environmental sensors and NESCRYPT timing.
 #
 # Arguments:
@@ -72,7 +72,7 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
   object rom      "st31.rom"      { image = rom }
   object nvm      "st31.nvm"      { clock = cpuclk, clk-gen = clkgen, cpu-hz = cpu-hz, image = flash, sys-image = sys, seed = seed }
   object sram     "ram"           { size = 10K }
-  object sec      "st31.sec"      { clock = cpuclk, seed = seed }
+  object sec      "st31.sec"      { clock = cpuclk, seed = seed, sram = sram }
   object tim1     "st31.timer"    { clock = autorun, clk-gen = clkgen }
   object tim2     "st31.timer"    { clock = autorun, clk-gen = clkgen }
   object tim3     "st31.timer"    { clock = autorun, clk-gen = clkgen }
@@ -97,7 +97,7 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
   map mem 0x00800000 size 0x7000  = nvm.sys
   map mem 0x00807000 size 0xf80   = nvm.protected
   map mem 0x00807f80 size 0x80    = nvm.otp
-  map mem 0x20000000 size 10K     = sram
+  map mem 0x20000000 size 10K     = sec.sram
   map mem 0x30000000 size 0x1c    = cs
   map mem 0x40001400 size 0x4     = nvm.faux
   map mem 0x40002000 size 0x20    = tim1

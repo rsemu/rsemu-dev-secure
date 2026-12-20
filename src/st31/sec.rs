@@ -108,7 +108,18 @@ use super::common;
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "st31.sec";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
+
+mod sram;
+
+// Existing machines used ordinary RAM. Preserve their live bytes, then
+// start tracking initialization at the next chip reset.
+pub(crate) fn migrations(steps: &mut rsemu_core::state::Migrations) -> Result<()> {
+    steps.register(CLASS_NAME, 1, |r, out| {
+        out.extend_from_slice(r.take(r.remaining())?);
+        out.write_bytes(&[])
+    })
+}
 /// The decoded window.
 pub const REGISTER_BYTES: u64 = 0x38;
 
@@ -377,6 +388,7 @@ struct Regs {
     common: Arc<common::Common>,
     state: Mutex<State>,
     seed: Mutex<u64>,
+    sram: Mutex<Option<sram::Sram>>,
     chip_rst: Mutex<Option<WireSource>>,
     cpu_reset: Mutex<Option<WireSource>>,
     nmi: Mutex<Option<WireSource>>,
@@ -422,8 +434,17 @@ impl Regs {
         }
     }
 
+    fn reset_ram(&self) {
+        if let Some(ram) = self.sram.lock().as_mut() {
+            ram.reset();
+        }
+    }
+
     /// Carry out `fx`, with no lock held.
     fn apply(&self, fx: Effects) {
+        if fx.warm || fx.hold == Some(true) {
+            self.reset_ram();
+        }
         if fx.filled {
             self.meter.deliver(16);
         }
@@ -763,6 +784,8 @@ pub struct Sec {
     regs: Arc<Regs>,
     region: RegionRef,
     trap: RegionRef,
+    ram_link: Option<String>,
+    ram_window: RegionRef,
     board_seed: u64,
     pins: Mutex<Vec<Arc<Pin>>>,
 }
@@ -776,9 +799,13 @@ impl Sec {
     pub fn new(props: &Props) -> Result<Sec> {
         let mut r = props.reader();
         let seed: u64 = r.or("seed", 1u64)?;
+        let ram_link = r.optional_link("sram")?.map(|l| String::from(l.as_str()));
         r.touch("clock");
         r.finish()?;
-        Ok(Sec::build(seed))
+        Ok(Sec {
+            ram_link,
+            ..Sec::build(seed)
+        })
     }
 
     /// Build one directly.
@@ -788,6 +815,7 @@ impl Sec {
             common: Arc::new(common::Common::new()),
             state: Mutex::with_rank(LockRank::DEVICE, State::power_on(seed, true)),
             seed: Mutex::with_rank(LockRank::LEAF, seed),
+            sram: Mutex::with_rank(LockRank::DEVICE, None),
             chip_rst: Mutex::with_rank(LockRank::WIRE, None),
             cpu_reset: Mutex::with_rank(LockRank::WIRE, None),
             nmi: Mutex::with_rank(LockRank::WIRE, None),
@@ -810,6 +838,12 @@ impl Sec {
             Arc::new(Trap(Arc::downgrade(&regs))) as Arc<dyn MemOps>,
         ));
         Sec {
+            ram_window: Arc::new(Region::io(
+                "sec.sram",
+                sram::SIZE,
+                Arc::new(sram::Window(Arc::clone(&regs))),
+            )),
+            ram_link: None,
             regs,
             region,
             trap,
@@ -901,6 +935,7 @@ impl Device for Sec {
     }
 
     fn reset(&self, kind: ResetKind) {
+        self.regs.reset_ram();
         let seed = *self.regs.seed.lock();
         {
             let mut st = self.regs.state.lock();
@@ -939,7 +974,9 @@ impl Device for Sec {
         w.write_bool(st.held)?;
         w.write_bool(st.rst_pin)?;
         w.write_u64(st.tick)?;
-        st.stream.save(w)
+        st.stream.save(w)?;
+        let guard = self.regs.sram.lock();
+        w.write_bytes(guard.as_ref().map_or(&[], sram::Sram::bitmap))
     }
 
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
@@ -963,6 +1000,13 @@ impl Device for Sec {
         st.tick = r.read_u64()?;
         st.stream.load(r)?;
         self.regs.publish(&st);
+        drop(st);
+        let bitmap = r.read_bytes()?;
+        if let Some(ram) = self.regs.sram.lock().as_mut() {
+            ram.restore(bitmap)?;
+        } else if !bitmap.is_empty() {
+            return Err(rsemu_core::Error::State("unconnected ST31 SRAM".into()));
+        }
         Ok(())
     }
 
@@ -970,6 +1014,7 @@ impl Device for Sec {
         match name {
             "" | "regs" => Some(Arc::clone(&self.region)),
             "trap" => Some(Arc::clone(&self.trap)),
+            "sram" if self.ram_link.is_some() => Some(Arc::clone(&self.ram_window)),
             _ => None,
         }
     }
@@ -1059,19 +1104,44 @@ impl Device for Sec {
     }
 }
 
-impl Instance for Sec {}
+impl Instance for Sec {
+    fn bind(&self, ctx: &rsemu_core::machine::BindCtx<'_>) -> Result<()> {
+        if let Some(path) = &self.ram_link {
+            let region = ctx.region(path, "")?;
+            let store = match region.kind() {
+                rsemu_core::space::RegionKind::Ram(store) if store.len() == sram::SIZE => store,
+                _ => {
+                    return Err(rsemu_core::Error::Config {
+                        at: String::from(ctx.path()),
+                        message: "ST31 SRAM must link to 10 KiB of RAM".into(),
+                    });
+                }
+            };
+            *self.regs.sram.lock() = Some(sram::Sram::new(Arc::clone(store)));
+        }
+        Ok(())
+    }
+}
 
 /// The `st31.sec` device class.
 pub static CLASS: DeviceClass = DeviceClass {
     name: CLASS_NAME,
     version: STATE_VERSION,
     summary: "ST31 security block: TRNG, SEC_ICR/SEC_CTRL, step counter and the chip's reset controller",
-    properties: &[PropertySpec {
-        name: "seed",
-        kind: ValueKind::Uint,
-        required: false,
-        summary: "what the TRNG stream is drawn from, mixed with the instance path (default 1)",
-    }],
+    properties: &[
+        PropertySpec {
+            name: "sram",
+            kind: ValueKind::Link,
+            required: false,
+            summary: "10 KiB user RAM behind the parity-checked sram window",
+        },
+        PropertySpec {
+            name: "seed",
+            kind: ValueKind::Uint,
+            required: false,
+            summary: "what the TRNG stream is drawn from, mixed with the instance path (default 1)",
+        },
+    ],
     construct: |props| Ok(Box::new(Sec::new(props)?)),
 };
 
@@ -1102,6 +1172,8 @@ pub fn schema() -> ClassSchema {
         .region("")
         .region("regs")
         .region("trap")
+        .prop(PropSchema::new("sram", ValueKind::Link))
+        .region("sram")
         .port("addr-err", PortDir::In)
         .port("wdg-err", PortDir::In)
         .port("nvm-err", PortDir::In)

@@ -12,6 +12,8 @@
 mod common;
 #[path = "st31h320/flash_delay.rs"]
 mod flash_delay;
+#[path = "st31h320/parity.rs"]
+mod parity;
 #[path = "st31h320/signature.rs"]
 mod signature;
 #[path = "st31h320/watchdog.rs"]
