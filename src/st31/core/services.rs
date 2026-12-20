@@ -4,13 +4,13 @@
 //! configuration record is needed. A board that supplies an image executes
 //! its own instructions instead (see the guard in `Core::service`).
 
-use super::{Core, FCTL, FLASH_END, FLASH_START, Source, Width};
+use super::{Core, FCTL, FLASH_END, FLASH_START, SYS, Source, Width};
+use crate::st31::rom::ROM_BYTES;
 use rsemu_core::error::{Error, Result};
 use rsemu_core::state::{Sink, Source as Reader};
 
 const RAM_START: u32 = 0x2000_0000;
 const RAM_END: u32 = RAM_START + 10 * 1024;
-const SYS: u32 = 0x0080_0000;
 const FSTAT: u32 = FCTL as u32 + 4;
 const FCFG: u32 = FCTL as u32 + 8;
 pub(super) const BUSY: u32 = 0x20;
@@ -18,8 +18,8 @@ const REFUSED: u32 = 0x80;
 const INFO_BYTES: usize = 0x70;
 
 /// The flash driver's own state. It lives outside the guest's RAM in the
-/// stand-in. Program and erase wait in the synthetic system area. The
-/// configured delay callback is retained but never invoked.
+/// stand-in. Program and erase wait in the synthetic system area, with
+/// the callback's return path on the guest stack.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Driver {
     profile: u8,
@@ -52,6 +52,18 @@ fn ram_range(at: u32, bytes: u32) -> bool {
 }
 
 impl Core {
+    /// Guest Thumb code may be in user flash, RAM or the readable ROM.
+    /// An unset or unusable pointer leaves the plain polling path in place.
+    pub(super) fn delay_callback(&self) -> Option<u32> {
+        let ptr = self.driver.lock().delay_callback;
+        let pc = ptr & !1;
+        (ptr & 1 != 0
+            && ((FLASH_START..FLASH_END).contains(&pc)
+                || ram_range(pc, 2)
+                || u64::from(pc) < ROM_BYTES))
+            .then_some(ptr)
+    }
+
     /// None keeps the guest at its wait until the requested bit is set.
     pub(super) fn os_service(&self, slot: u32, [a, b, c]: [u32; 3]) -> Option<u32> {
         Some(match slot {

@@ -9,7 +9,7 @@
 //! * **the system-area service table** at `0x0080_6E90`, 25 four-byte entry
 //!   points through which firmware erases and programs its flash
 //!   (`docs/platforms/st31h320.md`, "Vendor services") — when the board
-//!   has no image of the system area ([`sysarea`](super::sysarea)).
+//!   has no image of the system area ([`sysarea`]).
 //!
 //! Except for the idle hook, the entries hold `b .; nop`.
 //! The wrapped `cpu.arm.v7m` core calls
@@ -18,9 +18,10 @@
 //! core's registers and the machine's bus. Execution continues in the same
 //! budget at the caller (`lr`) with the result in `r0`, or at user code for
 //! the reset entry. A busy program or erase service first polls the
-//! controller in the stand-in system area.
+//! controller in the stand-in system area. A registered delay callback
+//! runs through a guest BLX, preserving the wait across interrupts.
 //!
-//! A status wait with no matching bit stays at its branch until a later
+//! An unmatched status wait without a callback stays at its branch until a later
 //! budget. Interrupts can still preempt the wait. Other instructions at
 //! the entry points execute normally, including a board's own service table.
 //!
@@ -47,6 +48,8 @@
 //! | `0x0080_6EAC` | program the 64-byte page holding `r1` from `r0` |
 //! | `0x0080_6EB0` | program the word `r0` at `r1` |
 //! | `0x0080_6EB4` | program the byte `r0` at `r1` |
+//! | `0x0080_6ED0` | register the delay callback in `r0`, or clear it with 0 |
+//! | `0x0080_6EDC` | busy wait for any bit in the `r0` status mask |
 //!
 //! The driver also handles configuration, status, scan, profile, wait
 //! and system information calls. Unsupported operations return refusal (0x80).
@@ -61,6 +64,7 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use super::sysarea;
 use rsemu_core::device::{Device, DeviceClass, PropertySpec, RealizeCtx, ResetKind, SinkPin};
 use rsemu_core::error::Result;
 use rsemu_core::machine::validate::{ClassSchema, PropSchema};
@@ -90,6 +94,8 @@ pub const SLOTS: u32 = 0x0080_6e90;
 /// How many service slots there are.
 pub const SLOT_COUNT: u32 = 25;
 
+const SYS: u32 = 0x0080_0000;
+const LOAD_CALLBACK: u32 = SYS + sysarea::LOAD_CALLBACK_AT as u32;
 const FCTL: u64 = 0x4000_2400;
 const FAUX: u64 = 0x4000_1400;
 const FLASH_START: u32 = 0x0010_0000;
@@ -152,7 +158,8 @@ impl Core {
     }
 
     fn service_entry(pc: u32) -> bool {
-        pc == RESET_ENTRY || ((SLOTS..SLOTS + 4 * SLOT_COUNT).contains(&pc) && pc.is_multiple_of(4))
+        matches!(pc, RESET_ENTRY | LOAD_CALLBACK)
+            || ((SLOTS..SLOTS + 4 * SLOT_COUNT).contains(&pc) && pc.is_multiple_of(4))
     }
 
     fn service(&self, pc: u32) {
@@ -172,14 +179,36 @@ impl Core {
             self.reset_service();
             return;
         }
+        if pc == LOAD_CALLBACK {
+            // Sample slot 16 each iteration, including changes made by
+            // a callback or ISR. The transfer itself is a guest BLX.
+            let callback = if self.flash_status() == services::BUSY {
+                self.delay_callback().unwrap_or(0)
+            } else {
+                0
+            };
+            self.inner.set_reg(3, callback);
+            self.inner.set_pc(pc + 4);
+            return;
+        }
         let r = |n: u8| self.inner.reg(n);
         let slot = (pc - SLOTS) / 4;
         let Some(status) = self.os_service(slot, [r(0), r(1), r(2)]) else {
+            if slot == 19
+                && self.delay_callback().is_some()
+                && self.flash_status() == services::BUSY
+            {
+                self.inner.set_pc(SYS + sysarea::MASK_DELAY_AT as u32);
+            }
             return;
         };
         if (3..=9).contains(&slot) && status == services::BUSY {
-            self.inner
-                .set_pc(0x0080_0000 + super::sysarea::FLASH_WAIT_AT as u32);
+            let wait = if self.delay_callback().is_some() {
+                sysarea::FLASH_DELAY_AT
+            } else {
+                sysarea::FLASH_WAIT_AT
+            };
+            self.inner.set_pc(SYS + wait as u32);
             return;
         }
         self.inner.set_reg(0, status);

@@ -16,7 +16,8 @@
 //!   invokes the handlers in [`st31.core`](super::core). The idle hook
 //!   branches to a short Thumb routine so the core executes WFE itself.
 //!   The program and erase handlers return through a Thumb status poll
-//!   if the controller is busy.
+//!   if the controller is busy. A registered delay runs as guest Thumb
+//!   code from that poll or from the explicit busy wait.
 //! * Everything else is erased (`0xFF`).
 
 use alloc::vec::Vec;
@@ -73,6 +74,35 @@ const FLASH_WAIT: &[u16] = &[
     0x0288, 0, // error mask
 ];
 
+/// Two entries share a stack frame. A program or erase waits for READY
+/// and returns the error bits. Slot 19 calls once and retries its mask.
+/// Keep FLASH_WAIT intact for calls without a callback and for snapshots
+/// already in the original loop.
+pub(super) const FLASH_DELAY_AT: usize = 0x6e00;
+pub(super) const MASK_DELAY_AT: usize = FLASH_DELAY_AT + 6;
+pub(super) const LOAD_CALLBACK_AT: usize = FLASH_DELAY_AT + 0x24;
+const FLASH_DELAY: &[u16] = &[
+    0xb5ff, 0x2000, 0xe001, // push {r0-r7,lr}, r0 = 0 (program or erase), b setup
+    0xb5ff, 0x2001, // push {r0-r7,lr}, r0 = 1 (retry slot 19)
+    0x4641, 0x464a, 0x4653, 0x465c, 0x4665, // setup: save r8-r12 in r1-r5
+    0xb43f, // push {r0-r5}
+    0x4669, 0x466a, 0x2304, 0x439a, 0x4695, // r1 = sp, sp &= ~4
+    0xb403, 0x46c0, // push {mode, unaligned sp}, nop
+    0xe7fe, 0x46c0, // again: st31.core loads the current callback into r3
+    0x2b00, 0xd001, // cmp r3,#0, skip a cleared callback
+    0x2040, 0x4798, // movs r0,#64, blx r3
+    0x9800, 0x2800, 0xd107, // ldr r0,[sp], nonzero mode goes to restore
+    0x490c, 0x6808, 0x0642, 0xd5f2, // r0 = FSTAT, repeat while READY is clear
+    0x490b, 0x4008, 0x9901, 0x6188, // replace saved r0 with FSTAT & error mask
+    0x9901, 0x468d, 0xbc3f, // restore: sp = [sp,#4], pop {r0-r5}
+    0x4688, 0x4691, 0x469a, 0x46a3, 0x46ac, // restore r8-r12
+    0x2800, 0x9908, 0x468e, // cmp mode,#0, restore lr from [sp,#32]
+    0xbcff, 0xb001, // pop {r0-r7}, add sp,#4
+    0xd000, 0xe03b, 0x4770, 0, // retry slot 19 for nonzero mode, else bx lr
+    0x2404, 0x4000, // FSTAT
+    0x0288, 0, // error mask
+];
+
 /// The 28 KiB area for a board seeded with `seed`.
 #[must_use]
 pub fn build(seed: u64) -> Vec<u8> {
@@ -98,7 +128,11 @@ pub fn build(seed: u64) -> Vec<u8> {
     let slot = TABLE_AT + 4 * 21;
     let branch = 0xe000u16 | ((IDLE_AT - slot - 4) / 2) as u16;
     area[slot..slot + 2].copy_from_slice(&branch.to_le_bytes());
-    for (at, code) in [(IDLE_AT, IDLE), (FLASH_WAIT_AT, FLASH_WAIT)] {
+    for (at, code) in [
+        (IDLE_AT, IDLE),
+        (FLASH_WAIT_AT, FLASH_WAIT),
+        (FLASH_DELAY_AT, FLASH_DELAY),
+    ] {
         for (dst, op) in area[at..].as_chunks_mut::<2>().0.iter_mut().zip(code) {
             dst.copy_from_slice(&op.to_le_bytes());
         }
