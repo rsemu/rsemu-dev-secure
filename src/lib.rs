@@ -115,7 +115,13 @@ pub fn register(c: &mut rsemu_core::machine::Catalog) -> rsemu_core::Result<()> 
         #[cfg(feature = "dev-optiga")]
         crate::infineon::optiga::migrations(c.migrations_mut())?;
         #[cfg(feature = "dev-st31")]
-        crate::st31::core::migrations(c.migrations_mut())?;
+        {
+            crate::st31::core::migrations(c.migrations_mut())?;
+            for class in [crate::st31::aes::CLASS_NAME, crate::st31::edes::CLASS_NAME] {
+                c.migrations_mut()
+                    .register(class, 1, crate::st31::common::untimed_operation)?;
+            }
+        }
         machines::register(c)?;
         Ok(())
     })

@@ -25,9 +25,10 @@
 //! model derives them from the `seed` property, so they are stable for a
 //! board and differ between boards, which is all firmware can tell.
 //!
-//! As [`st31.aes`](super::aes): masking and fault verification change nothing
-//! observable on a healthy chip and are not modelled, operations complete at
-//! once (`Busy` reads 0, `Done` sets), and `WFE` completion pulses `event`.
+//! On a clocked board the block stays busy until the operation's final
+//! cycle. Only then is the result available and the WFE event pulsed.
+//! Masking and verification options affect the timing on a healthy chip.
+//! An unclocked block completes the operation synchronously.
 
 use ::core::fmt;
 use alloc::boxed::Box;
@@ -50,7 +51,7 @@ use super::common::{self, Common};
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "st31.edes";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 /// The decoded window.
 pub const REGISTER_BYTES: u64 = 0x34;
 
@@ -113,6 +114,28 @@ fn des(key: [u8; 8], block: &mut [u8; 8], encrypt: bool) {
 }
 
 impl State {
+    fn cycles(&self) -> u64 {
+        let verify = self.ctrl & (1 << 4) == 0;
+        match self.opcode {
+            1 | 2 => 130,
+            3..=8 => {
+                if verify {
+                    461
+                } else {
+                    165
+                }
+            }
+            9..=14 => {
+                if verify {
+                    785
+                } else {
+                    489
+                }
+            }
+            _ => 0,
+        }
+    }
+
     /// Run `op`. Returns whether it completed (sets `Done`).
     fn execute(&mut self, op: u32, hidden: [[u8; 8]; 2]) -> bool {
         self.data_ptr = 0;
@@ -161,6 +184,7 @@ impl State {
 }
 
 struct Regs {
+    clock: common::OperationClock,
     common: Arc<Common>,
     state: Mutex<State>,
     hidden: Mutex<[[u8; 8]; 2]>,
@@ -174,6 +198,35 @@ impl fmt::Debug for Regs {
 }
 
 impl Regs {
+    fn finish(&self, st: &mut State) -> bool {
+        let hidden = *self.hidden.lock();
+        st.done = st.execute(st.opcode, hidden);
+        st.done && st.ctrl & CTRL_WFE != 0
+    }
+
+    fn advance_to(&self, tick: u64) {
+        let event = {
+            let mut st = self.state.lock();
+            self.clock.advance(tick) && self.finish(&mut st)
+        };
+        self.signal(event);
+    }
+
+    fn signal(&self, event: bool) {
+        if event {
+            let pin = self.event.lock().clone();
+            if let Some(pin) = pin {
+                pin.pulse(Level::High);
+            }
+        }
+    }
+
+    fn reset(&self) {
+        let mut st = self.state.lock();
+        *st = State::default();
+        self.clock.cancel();
+    }
+
     fn read_reg(&self, offset: u64, debug: bool) -> Option<u32> {
         let mut st = self.state.lock();
         Some(match offset {
@@ -195,19 +248,17 @@ impl Regs {
             0x10..=0x24 => 0,
             0x28 => st.ctrl,
             0x2c => st.opcode,
-            0x30 => {
-                if st.done {
-                    STAT_DONE
-                } else {
-                    0
-                }
-            }
+            0x30 => u32::from(self.clock.busy()) | if st.done { STAT_DONE } else { 0 },
             _ => return None,
         })
     }
 
     fn write_reg(&self, offset: u64, value: u32) -> Option<bool> {
         let mut st = self.state.lock();
+        // Keep the operands stable until completion. SoftClr aborts.
+        if self.clock.busy() && (offset != 0x28 || value & CTRL_SOFTCLR == 0) {
+            return Some(false);
+        }
         let mut event = false;
         match offset {
             0x00 => {
@@ -237,6 +288,7 @@ impl Regs {
             }
             0x28 => {
                 if value & CTRL_SOFTCLR != 0 {
+                    self.clock.cancel();
                     let x1 = st.x1_ptr;
                     *st = State::default();
                     st.x1_ptr = x1;
@@ -246,10 +298,9 @@ impl Regs {
             }
             0x2c => {
                 st.opcode = value & 0xf;
-                let hidden = *self.hidden.lock();
-                if st.execute(value & 0xf, hidden) {
-                    st.done = true;
-                    event = st.ctrl & CTRL_WFE != 0;
+                st.done = false;
+                if !self.clock.schedule(st.cycles()) {
+                    event = self.finish(&mut st);
                 }
             }
             0x30 => {
@@ -269,13 +320,20 @@ impl MemOps for Regs {
             dst.fill(0);
             return Ok(());
         }
-        match self.read_reg(offset, attrs.debug) {
+        if let Some(at) = self.clock.lazy.sync(attrs) {
+            self.advance_to(at);
+        }
+        let result = match self.read_reg(offset, attrs.debug) {
             Some(v) => {
                 common::put(dst, v);
                 Ok(())
             }
             None => self.common.refuse(Some(dst), attrs),
+        };
+        if !attrs.debug {
+            self.clock.lazy.settle();
         }
+        result
     }
 
     fn write(&self, offset: u64, src: &[u8], attrs: MemAttrs) -> MemResult {
@@ -285,18 +343,18 @@ impl MemOps for Regs {
         if attrs.debug {
             return Err(BusError::BadAccess);
         }
-        match self.write_reg(offset, common::word(src)) {
+        if let Some(at) = self.clock.lazy.sync(attrs) {
+            self.advance_to(at);
+        }
+        let result = match self.write_reg(offset, common::word(src)) {
             Some(event) => {
-                if event {
-                    let src = self.event.lock().clone();
-                    if let Some(src) = src {
-                        src.pulse(Level::High);
-                    }
-                }
+                self.signal(event);
                 Ok(())
             }
             None => self.common.refuse(None, attrs),
-        }
+        };
+        self.clock.lazy.settle();
+        result
     }
 
     fn constraints(&self) -> AccessConstraints {
@@ -329,6 +387,7 @@ impl Edes {
     #[must_use]
     pub fn build(seed: u64) -> Edes {
         let regs = Arc::new(Regs {
+            clock: common::OperationClock::default(),
             common: Arc::new(Common::new()),
             state: Mutex::with_rank(LockRank::DEVICE, State::default()),
             hidden: Mutex::with_rank(LockRank::LEAF, Edes::hidden_keys(seed, "")),
@@ -360,11 +419,11 @@ impl Device for Edes {
     }
 
     fn reset(&self, _kind: ResetKind) {
-        *self.regs.state.lock() = State::default();
+        self.regs.reset();
     }
 
     fn save(&self, w: &mut ChunkWriter<'_>) -> Result<()> {
-        let st = *self.regs.state.lock();
+        let st = self.regs.state.lock();
         for v in st.data.iter().chain(st.keys.iter().flatten()) {
             w.write_u32(*v)?;
         }
@@ -375,7 +434,8 @@ impl Device for Edes {
         for p in st.key_ptr {
             w.write_u8(p as u8)?;
         }
-        w.write_u8(st.x1_ptr as u8)
+        w.write_u8(st.x1_ptr as u8)?;
+        self.regs.clock.save(w)
     }
 
     fn load(&self, r: &mut ChunkReader<'_>) -> Result<()> {
@@ -394,6 +454,7 @@ impl Device for Edes {
             *p = usize::from(r.read_u8()? & 1);
         }
         st.x1_ptr = usize::from(r.read_u8()? & 1);
+        self.regs.clock.load(r)?;
         *self.regs.state.lock() = st;
         Ok(())
     }
@@ -418,14 +479,37 @@ impl Device for Edes {
             sources,
             Some(Arc::new(move |high| {
                 if high && let Some(regs) = weak.upgrade() {
-                    *regs.state.lock() = State::default();
+                    regs.clock.lazy.sync_marked();
+                    regs.reset();
+                    regs.clock.lazy.settle();
                 }
             })),
         )
     }
+
+    fn is_lazy(&self) -> bool {
+        self.regs.clock.clocked()
+    }
+    fn current_tick(&self) -> u64 {
+        self.regs.clock.lazy.tick()
+    }
+    fn next_event_tick(&self) -> Option<u64> {
+        self.regs.clock.lazy.next()
+    }
+    fn advance_to(&self, tick: u64) {
+        self.regs.advance_to(tick);
+    }
+    fn attach_lazy(&self, handle: rsemu_core::sched::LazyHandle) {
+        self.regs.clock.lazy.attach(handle);
+    }
 }
 
-impl Instance for Edes {}
+impl Instance for Edes {
+    fn bind(&self, ctx: &rsemu_core::machine::BindCtx<'_>) -> Result<()> {
+        self.regs.clock.set_clocked(ctx.domain().is_some());
+        Ok(())
+    }
+}
 
 /// The `st31.edes` device class.
 pub static CLASS: DeviceClass = DeviceClass {
@@ -497,6 +581,31 @@ mod tests {
     fn data(e: &Edes) -> u64 {
         let w = [peek(e, 0x00), peek(e, 0x00)];
         u64::from_be_bytes(bytes(w))
+    }
+
+    #[test]
+    fn busy_and_done_are_mutually_exclusive_across_restore_and_reset() {
+        let e = Edes::build(7);
+        e.regs.clock.set_clocked(true);
+        e.advance_to(10);
+        poke(&e, 0x2c, 3);
+        assert_eq!(e.next_event_tick(), Some(471));
+        e.advance_to(470);
+        assert_eq!(peek(&e, 0x30), 1);
+        let restored = Edes::build(7);
+        restored.regs.clock.set_clocked(true);
+        common::assert_round_trip(&e, &restored);
+        restored.advance_to(471);
+        assert_eq!(peek(&restored, 0x30), STAT_DONE);
+        assert_eq!(restored.next_event_tick(), None);
+        poke(&restored, 0x28, 16);
+        poke(&restored, 0x2c, 9);
+        assert_eq!(peek(&restored, 0x30), 1);
+        assert_eq!(restored.next_event_tick(), Some(471 + 489));
+        poke(&restored, 0x28, CTRL_SOFTCLR);
+        restored.advance_to(1000);
+        assert_eq!(peek(&restored, 0x30), 0);
+        assert_eq!(restored.next_event_tick(), None);
     }
 
     /// The test vectors of the notes (the hardware notes' EDES chapter).

@@ -407,3 +407,101 @@ pub(crate) fn assert_round_trip(
         class.name
     );
 }
+
+/// A single operation in flight. Devices constructed without a clock keep
+/// synchronous completion. The machine supplies a clock at bind time.
+#[derive(Debug, Default)]
+pub(super) struct OperationClock {
+    pub(super) lazy: Lazy,
+    clocked: AtomicBool,
+}
+
+impl OperationClock {
+    pub(super) fn set_clocked(&self, on: bool) {
+        self.clocked.store(on, Ordering::Relaxed);
+    }
+
+    pub(super) fn clocked(&self) -> bool {
+        self.clocked.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.lazy.next().is_some()
+    }
+
+    /// Called under the device's register lock. True means completion
+    /// was scheduled and the result must wait for advance_to.
+    pub(super) fn schedule(&self, cycles: u64) -> bool {
+        if !self.clocked() || cycles == 0 {
+            return false;
+        }
+        let now = self.lazy.tick();
+        // u64::MAX denotes idle in Lazy.
+        let end = now.saturating_add(cycles).min(u64::MAX - 1);
+        if end <= now {
+            return false;
+        }
+        self.lazy.publish(now, Some(end));
+        true
+    }
+
+    pub(super) fn cancel(&self) {
+        self.lazy.publish(self.lazy.tick(), None);
+    }
+
+    pub(super) fn advance(&self, tick: u64) -> bool {
+        let next = self.lazy.next();
+        let due = next.is_some_and(|end| end <= tick);
+        self.lazy
+            .publish(tick.max(self.lazy.tick()), if due { None } else { next });
+        due
+    }
+
+    pub(super) fn save(&self, w: &mut impl rsemu_core::state::Sink) -> Result<()> {
+        w.write_u64(self.lazy.tick())?;
+        w.write_u64(self.lazy.next().unwrap_or(u64::MAX))
+    }
+
+    pub(super) fn load<'a>(&self, r: &mut impl rsemu_core::state::Source<'a>) -> Result<()> {
+        let tick = r.read_u64()?;
+        let end = r.read_u64()?;
+        if end != u64::MAX && (end <= tick || !self.clocked()) {
+            return Err(Error::State("invalid ST31 operation deadline".into()));
+        }
+        self.lazy.publish(tick, (end != u64::MAX).then_some(end));
+        Ok(())
+    }
+}
+
+/// V1 blocks always completed synchronously. Start them idle.
+pub(crate) fn untimed_operation(
+    r: &mut rsemu_core::state::ChunkReader<'_>,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    use rsemu_core::state::Source;
+    out.extend_from_slice(r.take(r.remaining())?);
+    OperationClock::default().save(out)
+}
+
+#[cfg(test)]
+#[test]
+fn synchronous_snapshots_upgrade_to_idle_devices() {
+    use alloc::borrow::Cow;
+    use rsemu_core::machine::Catalog;
+    use rsemu_core::state::StateReader;
+
+    let mut catalog = Catalog::new();
+    crate::register(&mut catalog).unwrap();
+    for (image, old_len) in [
+        (snapshot(&super::aes::Aes::build()), 59),
+        (snapshot(&super::edes::Edes::build(7)), 46),
+    ] {
+        let reader = StateReader::new(&image).unwrap();
+        let (class, version, data) = reader.load_raw("dev").unwrap();
+        let upgraded = catalog
+            .migrations()
+            .upgrade(class, 1, version, Cow::Borrowed(&data[..old_len]))
+            .unwrap();
+        assert_eq!(upgraded.as_ref(), data);
+    }
+}
