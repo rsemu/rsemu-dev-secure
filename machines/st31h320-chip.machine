@@ -62,11 +62,13 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
     space         = mem
     part          = "sc000"
     priority-bits = 2
+    irq-lines     = 9
+    mul-cycles    = 32
     syst-calib    = 0x80000000
   }
 
   object rom      "st31.rom"      { image = rom }
-  object nvm      "st31.nvm"      { image = flash, sys-image = sys, seed = seed }
+  object nvm      "st31.nvm"      { clock = cpuclk, cpu-hz = cpu-hz, image = flash, sys-image = sys, seed = seed }
   object sram     "ram"           { size = 10K }
   object sec      "st31.sec"      { clock = cpuclk, seed = seed }
   object tim1     "st31.timer"    { clock = cpuclk, cpu-hz = cpu-hz, ext-hz = ext-hz }
@@ -75,8 +77,8 @@ template st31h320(rom = "st31-rom?", flash = "st31-flash", sys = "st31-sys?", li
   object wdt      "st31.wdt"      { clock = cpuclk }
   object crc      "st31.crc"      { }
   object nescrypt "st31.nescrypt" { }
-  object aes      "st31.aes"      { }
-  object edes     "st31.edes"     { seed = seed }
+  object aes      "st31.aes"      { clock = cpuclk }
+  object edes     "st31.edes"     { seed = seed, clock = cpuclk }
   object iart     "st31.iart"     { clock = clk, link = link, side = side }
   object clkgen   "st31.clk"      { }
   object sysinfo  "st31.sysinfo"  { }

@@ -85,17 +85,10 @@ fn the_core_and_registers_read_as_on_silicon() {
     let mut m = board();
     m.run_for(GlobalTime::from_nanos(5_000_000)).expect("runs");
     let r = |i: u32| word(&m, 0x2000_1000 + 4 * i);
-    // Known deviation, rsemu core: `cpu.arm.v7m` has no property for how many
-    // external interrupt lines the NVIC implements, so all 32 decode where the
-    // ST31H320 has 9 (ISER reads back 0x1FF, IPR2 only its first byte). This
-    // asserts the deviation so the entry is removed when the core gains it.
-    assert_eq!(
-        (r(0), r(2)),
-        (0xffff_ffff, 0xc0c0_c0c0),
-        "the NVIC line count deviation is gone: update this test and the platform page"
-    );
     let got = [
+        ("ISER all ones", r(0), 0x1ff),
         ("IPR0 all ones", r(1), 0xc0c0_c0c0),
+        ("IPR2 only IRQ8 implemented", r(2), 0xc0),
         ("CPUID", r(3), 0x410c_c300),
         ("VTOR at reset", r(4), 0),
         ("AIRCR", r(5), 0xfa05_0000),
@@ -263,4 +256,48 @@ fn unsupported_calls_and_out_of_bounds_outputs_report_refusal() {
     assert_eq!(word(&m, 0x2000_1000), 0x80);
     assert_eq!(word(&m, 0x2000_1004), 0x80);
     assert_eq!(word(&m, 0x2000_27f0), 0);
+}
+
+#[test]
+fn accelerator_completion_wakes_the_core_after_busy_is_observed() {
+    // For each block point r0 at CTRL. OPC and STAT are the next two words.
+    for (ctrl, wfe, op, done) in [(0x4000_238cu32, 128, 5, 0), (0x4000_2628, 1, 3, 2)] {
+        // ldr r4, =CLK_PARK; movs r5, #0; str r5, [r4]; b past literal
+        let mut code = vec![1, 0x4c, 0, 0x25, 0x25, 0x60, 1, 0xe0, 0x94, 0x55, 0, 0x40];
+        for insn in [
+            0x4806u16,
+            0x4a07, // ldr r0, =CTRL; ldr r2, =results
+            0x2100 | wfe,
+            0x6001, // enable completion event
+            0x2100 | op,
+            0x6041, // launch
+            0x6881,
+            0x6011, // store first status
+            0x6051, // initialize the second word to BUSY too
+            0xbf00, // align the literal pool
+            0xbf20, // wfe
+            0x6881,
+            0x6051, // store final status
+            0xe7fe, // park
+        ] {
+            code.extend(insn.to_le_bytes());
+        }
+        code.extend(ctrl.to_le_bytes());
+        code.extend(0x2000_1000u32.to_le_bytes());
+        let (mut m, _) = board_with(&code);
+        // Step inside the default 1 ms quantum, first to finish the reset
+        // stand-in, then far enough to launch but not finish the command.
+        m.step_until(GlobalTime::from_nanos(1_000)).unwrap();
+        m.step_until(GlobalTime::from_nanos(5_000)).unwrap();
+        assert_eq!(word(&m, 0x2000_1000), 1);
+        assert_eq!(word(&m, ctrl + 8), 1);
+        assert_eq!(word(&m, 0x2000_1004), 1);
+        let snapshot = m.save().unwrap();
+        for _ in 0..2 {
+            m.step_until(GlobalTime::from_nanos(35_000)).unwrap();
+            assert_eq!(word(&m, ctrl + 8), done);
+            assert_eq!(word(&m, 0x2000_1004), done);
+            m.load(&snapshot).unwrap();
+        }
+    }
 }
