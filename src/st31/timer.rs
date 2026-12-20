@@ -35,11 +35,10 @@
 //!
 //! # Time
 //!
-//! Lazily advanced on the CPU clock domain (`clock`), one tick per CPU cycle.
-//! The other two sources are derived exactly from it: STABLE_CLOCK is one
-//! tick per two, and the CLK pin `ext-hz / cpu-hz` ticks per tick, both by
-//! integer arithmetic (a device cannot learn its domain's frequency, so the
-//! two rates are properties).
+//! With `clk-gen` the scheduler clocks each timer domain from AutoRun
+//! at the selected source frequency. An unlinked timer retains the
+//! fixed CPU domain model, deriving STABLE_CLOCK and CLK from `cpu-hz`
+//! and `ext-hz` by integer arithmetic.
 
 use ::core::fmt;
 use alloc::boxed::Box;
@@ -146,6 +145,8 @@ impl State {
 }
 
 struct Regs {
+    domain: Mutex<Option<(Arc<super::clocks::Tree>, rsemu_core::clock::DomainId)>>,
+    dynamic: rsemu_core::sync::AtomicBool,
     common: Arc<Common>,
     state: Mutex<State>,
     lazy: Lazy,
@@ -162,7 +163,18 @@ impl fmt::Debug for Regs {
 }
 
 impl Regs {
+    fn select_clock(&self, notify: bool) {
+        let target = self.domain.lock().clone();
+        if let Some((tree, domain)) = target {
+            let sel = self.state.lock().clk_sel();
+            tree.select(domain, sel, notify);
+        }
+    }
+
     fn rate(&self, st: &State) -> (u64, u64) {
+        if self.dynamic.load(rsemu_core::sync::Ordering::Relaxed) {
+            return (1, 1);
+        }
         match st.clk_sel() {
             1 => self.rates[1],
             2 => self.rates[2],
@@ -369,6 +381,9 @@ impl MemOps for Regs {
         }
         let res = match self.write_reg(offset, common::word(src)) {
             Some(irq) => {
+                if matches!(offset, 0x08 | 0x0c) {
+                    self.select_clock(true);
+                }
                 if irq {
                     self.drive_irq();
                 }
@@ -388,6 +403,7 @@ impl MemOps for Regs {
 /// One ST31 16-bit timer.
 #[derive(Debug)]
 pub struct Timer {
+    generator: Option<alloc::string::String>,
     regs: Arc<Regs>,
     region: RegionRef,
 }
@@ -402,6 +418,9 @@ impl Timer {
         let mut r = props.reader();
         let cpu_hz: u64 = r.or("cpu-hz", 27_500_000u64)?;
         let ext_hz: u64 = r.or("ext-hz", 7_500_000u64)?;
+        let generator = r
+            .optional_link("clk-gen")?
+            .map(|l| alloc::string::String::from(l.as_str()));
         r.touch("clock");
         r.finish()?;
         if cpu_hz == 0 || ext_hz == 0 {
@@ -409,13 +428,17 @@ impl Timer {
                 alloc::string::String::from("`cpu-hz` and `ext-hz` must be non-zero"),
             ));
         }
-        Ok(Timer::build(cpu_hz, ext_hz))
+        let mut timer = Timer::build(cpu_hz, ext_hz);
+        timer.generator = generator;
+        Ok(timer)
     }
 
     /// Build one directly.
     #[must_use]
     pub fn build(cpu_hz: u64, ext_hz: u64) -> Timer {
         let regs = Arc::new(Regs {
+            domain: Mutex::with_rank(LockRank::LEAF, None),
+            dynamic: rsemu_core::sync::AtomicBool::new(false),
             common: Arc::new(Common::new()),
             state: Mutex::with_rank(LockRank::DEVICE, State::reset(0)),
             lazy: Lazy::new(),
@@ -427,7 +450,11 @@ impl Timer {
             REGISTER_BYTES,
             Arc::clone(&regs) as Arc<dyn MemOps>,
         ));
-        Timer { regs, region }
+        Timer {
+            generator: None,
+            regs,
+            region,
+        }
     }
 
     /// Advance to `tick` of the CPU clock domain (what the scheduler does).
@@ -468,6 +495,7 @@ impl Timer {
             st.frozen = frozen;
             regs.publish(&st);
         }
+        regs.select_clock(true);
         regs.drive_irq();
     }
 }
@@ -532,6 +560,7 @@ impl Device for Timer {
             *live = st;
             self.regs.publish(&live);
         }
+        self.regs.select_clock(false);
         self.regs.drive_irq();
         Ok(())
     }
@@ -602,7 +631,28 @@ impl Device for Timer {
     }
 }
 
-impl Instance for Timer {}
+impl Instance for Timer {
+    fn bind(&self, ctx: &rsemu_core::machine::BindCtx<'_>) -> Result<()> {
+        if let Some(name) = &self.generator {
+            let tree = ctx
+                .export_as::<super::clocks::Tree>(name, rsemu_core::device::ExportId::CLOCK_TREE)?;
+            let domain = ctx
+                .domain()
+                .ok_or_else(|| rsemu_core::error::Error::Config {
+                    at: alloc::string::String::from(ctx.path()),
+                    message: alloc::string::String::from(
+                        "a clocked ST31 timer needs an AutoRun domain",
+                    ),
+                })?;
+            *self.regs.domain.lock() = Some((tree, domain));
+            self.regs
+                .dynamic
+                .store(true, rsemu_core::sync::Ordering::Relaxed);
+            self.regs.select_clock(false);
+        }
+        Ok(())
+    }
+}
 
 /// The `st31.timer` device class.
 pub static CLASS: DeviceClass = DeviceClass {
@@ -610,6 +660,12 @@ pub static CLASS: DeviceClass = DeviceClass {
     version: STATE_VERSION,
     summary: "ST31 16-bit down-counter with prescaler, auto-reload and pause/resume",
     properties: &[
+        PropertySpec {
+            name: "clk-gen",
+            kind: ValueKind::Link,
+            required: false,
+            summary: "ST31 clock generator for live CPU frequency changes",
+        },
         PropertySpec {
             name: "cpu-hz",
             kind: ValueKind::Uint,
@@ -649,6 +705,7 @@ pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
 pub fn schema() -> ClassSchema {
     common::ports(
         ClassSchema::new(CLASS_NAME)
+            .prop(PropSchema::new("clk-gen", ValueKind::Link))
             .prop(PropSchema::new("cpu-hz", ValueKind::Uint))
             .prop(PropSchema::new("ext-hz", ValueKind::Uint))
             .prop(PropSchema::new("clock", ValueKind::Link))

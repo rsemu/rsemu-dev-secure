@@ -25,6 +25,7 @@
 //! and the stand-in system area used when a board has no image of it.
 
 pub mod aes;
+mod clocks;
 pub mod common;
 pub mod core;
 pub mod crc;

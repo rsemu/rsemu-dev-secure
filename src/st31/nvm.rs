@@ -96,7 +96,7 @@ use rsemu_core::space::{
     RomStore, RomWrite,
 };
 use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
-use rsemu_core::sync::{LockRank, Mutex};
+use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
 use rsemu_core::value::{Endian, Width};
 use rsemu_core::wire::{WireId, WireSource};
 
@@ -107,7 +107,7 @@ pub const CLASS_NAME: &str = "st31.nvm";
 const STATE_VERSION: u32 = 1;
 
 /// Approximate upper limit for single-cycle ST31 flash reads.
-const ZERO_WAIT_HZ: u64 = 15_000_000;
+pub(super) const ZERO_WAIT_HZ: u64 = 15_000_000;
 
 /// The controller window.
 pub const REGISTER_BYTES: u64 = 0x1c;
@@ -164,6 +164,7 @@ struct Shared {
     flash: Arc<RamStore>,
     sys: Arc<RomStore>,
     read_clock: Option<Lazy>,
+    wait: Arc<AtomicBool>,
     otp: Mutex<Vec<u8>>,
     /// The NVM-protect event output.
     nvm_err: Mutex<Option<rsemu_core::wire::WireSource>>,
@@ -175,6 +176,7 @@ impl Shared {
     /// two masters share a crystal.
     fn wait_for_read(&self, attrs: MemAttrs) {
         if !attrs.debug
+            && self.wait.load(Ordering::Relaxed)
             && let Some(clock) = &self.read_clock
             && let Some(handle) = clock.link.handle()
         {
@@ -476,6 +478,7 @@ impl MemOps for Protected {
 /// The ST31 NVM: user flash, the vendor areas and the flash controller.
 #[derive(Debug)]
 pub struct Nvm {
+    generator: Option<alloc::string::String>,
     shared: Arc<Shared>,
     regs: RegionRef,
     faux: RegionRef,
@@ -506,18 +509,23 @@ impl Nvm {
             .filter(|m| !m.is_empty())
             .map(|m| m.to_bytes());
         let seed: u64 = r.or("seed", 1u64)?;
+        let generator = r
+            .optional_link("clk-gen")?
+            .map(|l| alloc::string::String::from(l.as_str()));
         let cpu_hz = r.or_range("cpu-hz", ZERO_WAIT_HZ, 1..=u64::MAX)?;
         r.finish()?;
         let sys = match sys {
             Some(image) => image.to_vec(),
             None => super::sysarea::build(seed),
         };
-        Nvm::build_arrays(
+        let mut nvm = Nvm::build_arrays(
             flash.as_deref(),
             &sys,
             otp.as_deref(),
-            cpu_hz > ZERO_WAIT_HZ,
-        )
+            generator.is_some() || cpu_hz > ZERO_WAIT_HZ,
+        )?;
+        nvm.generator = generator;
+        Ok(nvm)
     }
 
     /// Build one from its images. Missing user flash or OTP is erased.
@@ -571,6 +579,7 @@ impl Nvm {
             flash: Arc::clone(&store),
             sys: Arc::new(RomStore::from_slice(sys)),
             read_clock: wait.then(Lazy::new),
+            wait: Arc::new(AtomicBool::new(wait)),
             otp: Mutex::with_rank(LockRank::DEVICE, otp_bytes),
             nvm_err: Mutex::with_rank(LockRank::WIRE, None),
         });
@@ -630,6 +639,7 @@ impl Nvm {
             Arc::new(Otp(Arc::clone(&shared))) as Arc<dyn MemOps>,
         ));
         Ok(Nvm {
+            generator: None,
             shared,
             regs,
             faux,
@@ -774,7 +784,16 @@ impl Device for Nvm {
     }
 }
 
-impl Instance for Nvm {}
+impl Instance for Nvm {
+    fn bind(&self, ctx: &rsemu_core::machine::BindCtx<'_>) -> Result<()> {
+        if let Some(name) = &self.generator {
+            let tree = ctx
+                .export_as::<super::clocks::Tree>(name, rsemu_core::device::ExportId::CLOCK_TREE)?;
+            tree.attach_flash(self.shared.wait.clone());
+        }
+        Ok(())
+    }
+}
 
 /// The `st31.nvm` device class.
 pub static CLASS: DeviceClass = DeviceClass {
@@ -782,6 +801,12 @@ pub static CLASS: DeviceClass = DeviceClass {
     version: STATE_VERSION,
     summary: "ST31 user flash, vendor area, vendor OTP and the flash controller the ROM drives",
     properties: &[
+        PropertySpec {
+            name: "clk-gen",
+            kind: ValueKind::Link,
+            required: false,
+            summary: "ST31 clock generator for live CPU frequency changes",
+        },
         PropertySpec {
             name: "cpu-hz",
             kind: ValueKind::Uint,
@@ -839,6 +864,7 @@ pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
 pub fn schema() -> ClassSchema {
     common::ports(
         ClassSchema::new(CLASS_NAME)
+            .prop(PropSchema::new("clk-gen", ValueKind::Link))
             .prop(PropSchema::new("cpu-hz", ValueKind::Uint).range(1, u64::MAX))
             .prop(PropSchema::new("image", ValueKind::Media))
             .prop(PropSchema::new("sys-image", ValueKind::Media))

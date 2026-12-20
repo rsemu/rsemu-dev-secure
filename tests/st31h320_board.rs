@@ -635,3 +635,69 @@ machine "reader" {
     assert_eq!(word(&m, 0x4000_2198) & 2, 2, "RST high");
     assert_eq!(word(&m, 0x2000_1000), 112, "CPU entered user code");
 }
+
+#[test]
+fn clock_changes_move_the_cpu_and_cpu_timer_but_leave_clk_and_stable_running() {
+    use rsemu_core::clock::Rational;
+
+    const CLK_CTRL: u32 = 0x4000_5580;
+    const TIM1: u32 = 0x4000_2000;
+    let (mut m, _) = board_with(&[0xfe, 0xe7]); // b .
+    let check = |m: &Machine, name: &str, hz| {
+        let domain = m.device(name).unwrap().domain().unwrap();
+        assert_eq!(
+            m.clocks().domain_frequency(domain).unwrap(),
+            Rational::integer(hz),
+            "{name}"
+        );
+    };
+    let check_domains = |m: &Machine, cpu| {
+        for name in ["se.cpuclk", "se.cpu", "se.tim1", "se.nvm", "se.wdt"] {
+            check(m, name, cpu);
+        }
+        check(m, "se.tim2", 7_500_000);
+        check(m, "se.tim3", 13_750_000);
+        check(m, "se.iart", 7_500_000);
+    };
+    m.step_until(GlobalTime::from_nanos(10_000)).unwrap();
+    for timer in 0..3 {
+        let base = TIM1 + 0x80 * timer;
+        set_word(&m, base + 0x0c, timer << 8);
+        set_word(&m, base + 4, 0xffff);
+        set_word(&m, base + 8, 1);
+    }
+    m.step_until(GlobalTime::from_nanos(20_000)).unwrap();
+    check_domains(&m, 26_675_000);
+    set_word(&m, CLK_CTRL, 0x100);
+    m.step_until(GlobalTime::from_nanos(30_000)).unwrap();
+    check_domains(&m, 7_500_000);
+    let count = |m: &Machine, i: u32| word(m, TIM1 + 0x80 * i);
+    m.scheduler().sync_every_lazy_device().unwrap();
+    let before = [count(&m, 0), count(&m, 1), count(&m, 2)];
+    let saved = m.save().unwrap();
+    set_word(&m, CLK_CTRL, 0x300);
+    m.step_until(GlobalTime::from_nanos(40_000)).unwrap();
+    check_domains(&m, 15_000_000);
+    m.scheduler().sync_every_lazy_device().unwrap();
+    let doubled = m.save().unwrap();
+    for (i, expected) in [150, 75, 138].into_iter().enumerate() {
+        let delta = before[i] - count(&m, i as u32);
+        assert!(
+            delta.abs_diff(expected) <= 1,
+            "TIM{} counted {delta}",
+            i + 1
+        );
+    }
+    m.load(&saved).unwrap();
+    check_domains(&m, 7_500_000);
+    set_word(&m, CLK_CTRL, 0x300);
+    m.step_until(GlobalTime::from_nanos(40_000)).unwrap();
+    m.scheduler().sync_every_lazy_device().unwrap();
+    assert_eq!(m.save().unwrap(), doubled);
+    set_word(&m, CLK_CTRL, 0x05);
+    m.step_until(GlobalTime::from_nanos(50_000)).unwrap();
+    check_domains(&m, 6_875_000);
+    set_word(&m, CLK_CTRL, 0x0f);
+    m.step_until(GlobalTime::from_nanos(60_000)).unwrap();
+    check_domains(&m, 27_500_000);
+}

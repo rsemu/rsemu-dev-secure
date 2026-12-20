@@ -26,10 +26,9 @@
 //! | `0x20` | `JSCR_CTRL` | 0 | kept across a warm reset |
 //! | `0x24` | `PERI_VHBR_TRIM` | `0x1D` | driver-owned trim (observed value) |
 //!
-//! The clock settings are **stored, not applied**: the CPU runs at the
-//! machine file's AutoRun rate whatever `PERF_LEVEL`, jitter or the external
-//! clock say, and power-save does not stop it. Firmware that measures its
-//! own clock against a timer will see the nominal rate. `CLK_PARK` is
+//! `clk-cpu` names the CPU domain derived from AutoRun. With that link,
+//! CLK_CTRL selects the internal performance and average jitter rates
+//! or an external CLK multiplier. Power-save remains storage. `CLK_PARK` is
 //! applied: each bit `n` drives the `park{n}` output, which a board wires to
 //! that block's `park` input (bit 4 CRC, 6 NESCRYPT, 7 AES, 10 IART, 12 EDES,
 //! 31 code signature), and a parked block answers every access with a bad
@@ -76,11 +75,16 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use rsemu_core::device::{Device, DeviceClass, RealizeCtx, ResetKind, SinkPin};
+use super::clocks::Tree;
+use rsemu_core::clock::ClockControl;
+use rsemu_core::device::{
+    Device, DeviceClass, Export, ExportId, PropertySpec, RealizeCtx, ResetKind, SinkPin,
+};
 use rsemu_core::error::{BusError, Result};
 use rsemu_core::machine::Instance;
 use rsemu_core::machine::validate::{ClassSchema, PortDir};
-use rsemu_core::props::Props;
+use rsemu_core::machine::{BindCtx, validate::PropSchema};
+use rsemu_core::props::{Props, ValueKind};
 use rsemu_core::space::{AccessConstraints, MemAttrs, MemOps, MemResult, Region, RegionRef};
 use rsemu_core::state::{ChunkReader, ChunkWriter, Sink, Source};
 use rsemu_core::sync::{AtomicBool, LockRank, Mutex, Ordering};
@@ -264,6 +268,7 @@ pub static CS: Layout = Layout {
 };
 
 struct Regs {
+    tree: Option<Arc<Tree>>,
     layout: &'static Layout,
     common: Arc<Common>,
     values: Mutex<Vec<u32>>,
@@ -350,6 +355,9 @@ impl Regs {
             }
         }
         self.drive_parks();
+        if let Some(tree) = &self.tree {
+            tree.configure(self.value(0), true);
+        }
     }
 }
 
@@ -408,6 +416,11 @@ impl MemOps for Regs {
                 }
             }
         }
+        if offset == 0
+            && let Some(tree) = &self.tree
+        {
+            tree.configure(self.value(0), true);
+        }
         if self.layout.park == Some(offset) {
             self.drive_parks();
         }
@@ -422,6 +435,7 @@ impl MemOps for Regs {
 /// One of the plain register blocks.
 #[derive(Debug)]
 pub struct RegFile {
+    cpu_domain: Option<String>,
     regs: Arc<Regs>,
     region: RegionRef,
 }
@@ -430,7 +444,17 @@ impl RegFile {
     /// Build the block `layout` describes.
     #[must_use]
     pub fn build(layout: &'static Layout) -> RegFile {
+        Self::configured(layout, None, 27_500_000, 7_500_000)
+    }
+
+    fn configured(
+        layout: &'static Layout,
+        cpu_domain: Option<String>,
+        autorun: u64,
+        ext: u64,
+    ) -> RegFile {
         let regs = Arc::new(Regs {
+            tree: (layout.class == CLK.class).then(|| Arc::new(Tree::new(autorun, ext))),
             layout,
             common: Arc::new(Common::new()),
             values: Mutex::with_rank(
@@ -447,10 +471,24 @@ impl RegFile {
             layout.bytes,
             Arc::clone(&regs) as Arc<dyn MemOps>,
         ));
-        RegFile { regs, region }
+        RegFile {
+            cpu_domain,
+            regs,
+            region,
+        }
     }
 
     fn new(layout: &'static Layout, props: &Props) -> Result<RegFile> {
+        if layout.class == CLK.class {
+            let mut r = props.reader();
+            let domain = r
+                .optional_link("clk-cpu")?
+                .map(|l| String::from(l.as_str()));
+            let autorun = r.or_range("cpu-hz", 27_500_000u64, 1..=u64::from(u32::MAX))?;
+            let ext = r.or_range("ext-hz", 7_500_000u64, 1..=u64::from(u32::MAX))?;
+            r.finish()?;
+            return Ok(Self::configured(layout, domain, autorun, ext));
+        }
         props.reader().finish()?;
         Ok(RegFile::build(layout))
     }
@@ -499,7 +537,26 @@ impl Device for RegFile {
             }
         }
         self.regs.drive_parks();
+        if let Some(tree) = &self.regs.tree {
+            tree.configure(self.regs.value(0), false);
+        }
         Ok(())
+    }
+
+    fn export(&self, which: ExportId) -> Option<Export> {
+        if which == ExportId::CLOCK_TREE
+            && let Some(tree) = &self.regs.tree
+        {
+            Some(Export::Opaque(tree.clone()))
+        } else {
+            None
+        }
+    }
+
+    fn attach_clock_control(&self, control: Arc<ClockControl>) {
+        if let Some(tree) = &self.regs.tree {
+            tree.attach(control);
+        }
     }
 
     fn region(&self, name: &str) -> Option<RegionRef> {
@@ -575,16 +632,32 @@ impl Device for RegFile {
     }
 }
 
-impl Instance for RegFile {}
+impl Instance for RegFile {
+    fn bind(&self, ctx: &BindCtx<'_>) -> Result<()> {
+        if let (Some(name), Some(tree)) = (&self.cpu_domain, &self.regs.tree) {
+            let domain =
+                ctx.peer(name)?
+                    .domain()
+                    .ok_or_else(|| rsemu_core::error::Error::Config {
+                        at: String::from(ctx.path()),
+                        message: String::from(
+                            "clk-cpu must have a clock domain derived from AutoRun",
+                        ),
+                    })?;
+            tree.select(domain, 0, false);
+        }
+        Ok(())
+    }
+}
 
 macro_rules! class {
-    ($static:ident, $layout:ident, $summary:literal) => {
+    ($static:ident, $layout:ident, $summary:literal $(, $prop:expr)*) => {
         /// The device class.
         pub static $static: DeviceClass = DeviceClass {
             name: $layout.class,
             version: 1,
             summary: $summary,
-            properties: &[],
+            properties: &[$($prop),*],
             construct: |props| Ok(Box::new(RegFile::new(&$layout, props)?)),
         };
     };
@@ -593,7 +666,25 @@ macro_rules! class {
 class!(
     CLK_CLASS,
     CLK,
-    "ST31 clock generator, sensor and power registers, and CLK_PARK's park outputs"
+    "ST31 clock generator, sensor and power registers, and CLK_PARK's park outputs",
+    PropertySpec {
+        name: "clk-cpu",
+        kind: ValueKind::Link,
+        required: false,
+        summary: "CPU clock domain derived directly from AutoRun"
+    },
+    PropertySpec {
+        name: "cpu-hz",
+        kind: ValueKind::Uint,
+        required: false,
+        summary: "AutoRun oscillator rate before the performance and jitter dividers"
+    },
+    PropertySpec {
+        name: "ext-hz",
+        kind: ValueKind::Uint,
+        required: false,
+        summary: "external CLK rate for EXT_CLK_EN"
+    }
 );
 class!(
     SYSINFO_CLASS,
@@ -652,6 +743,12 @@ pub fn schemas() -> Vec<ClassSchema> {
     ALL.iter()
         .map(|(_, layout)| {
             let mut s = ClassSchema::new(layout.class).region("").region("regs");
+            if layout.class == CLK.class {
+                s = s
+                    .prop(PropSchema::new("clk-cpu", ValueKind::Link))
+                    .prop(PropSchema::new("cpu-hz", ValueKind::Uint).range(1, u64::from(u32::MAX)))
+                    .prop(PropSchema::new("ext-hz", ValueKind::Uint).range(1, u64::from(u32::MAX)));
+            }
             if layout.class == STBY.class {
                 s = s
                     .port("iart-wake", PortDir::In)
