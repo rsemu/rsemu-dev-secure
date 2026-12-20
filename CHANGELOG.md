@@ -10,6 +10,17 @@ rsemu 0.0.29. For the history of this code before 0.1.0, see
 [rsemu's changelog](https://github.com/rsemu/rsemu/blob/master/CHANGELOG.md).
 
 ## [Unreleased]
+## [0.2.9](https://github.com/rsemu/rsemu-dev-secure/compare/v0.2.8...v0.2.9) - 2026-12-20
+
+### Added
+
+- *(st31)* enter standby from the idle service when the IART is idle
+
+### Fixed
+
+- *(st31)* preserve user OTP across page, block and sector erase requests
+- *(st31)* keep supplied system tables in control of their own slots
+- *(st31)* service reset and system calls inside the CPU budget
 ## [0.2.8](https://github.com/rsemu/rsemu-dev-secure/compare/v0.2.7...v0.2.8) - 2026-12-20
 
 ### Added
