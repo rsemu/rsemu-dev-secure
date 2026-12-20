@@ -386,8 +386,6 @@ struct Regs {
     lazy: LazyLink,
     tick: AtomicU64,
     next_event: AtomicU64,
-    /// Whether anything drives `rst-pin`; an undriven pin reads high.
-    rst_wired: ::core::sync::atomic::AtomicBool,
     /// What the TRNG has handed out; observation only, in no snapshot.
     meter: Arc<EntropyMeter>,
 }
@@ -799,7 +797,6 @@ impl Sec {
             lazy: LazyLink::new(),
             tick: AtomicU64::new(0),
             next_event: AtomicU64::new(u64::MAX),
-            rst_wired: ::core::sync::atomic::AtomicBool::new(false),
             meter: Arc::new(EntropyMeter::new()),
         });
         let region = Arc::new(Region::io(
@@ -898,12 +895,8 @@ impl Device for Sec {
     fn realize(&self, ctx: &mut RealizeCtx<'_>) -> Result<()> {
         let seed = derive_seed(self.board_seed, ctx.path());
         *self.regs.seed.lock() = seed;
-        let rst = !self
-            .regs
-            .rst_wired
-            .load(::core::sync::atomic::Ordering::Relaxed)
-            || self.regs.state.lock().rst_pin;
-        *self.regs.state.lock() = State::power_on(seed, rst);
+        let mut state = self.regs.state.lock();
+        *state = State::power_on(seed, state.rst_pin);
         Ok(())
     }
 
@@ -1034,9 +1027,10 @@ impl Device for Sec {
                 }
             })),
             "rst-pin" => {
-                self.regs
-                    .rst_wired
-                    .store(!sources.is_empty(), ::core::sync::atomic::Ordering::Relaxed);
+                // Unwired RST reads high. A wired pin must start at its
+                // fan-in's initial low level. A driver that powers up
+                // low produces no transition on a plain wire.
+                self.regs.state.lock().rst_pin = sources.is_empty();
                 Some(self.input(sources, |r, high| r.rst_pin(high)))
             }
             _ => None,

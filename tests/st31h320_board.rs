@@ -602,3 +602,36 @@ fn disabled_registers_stay_inaccessible_after_unparking_and_a_warm_reset() {
         assert!(readable(&m, other));
     }
 }
+
+#[test]
+fn a_plain_reset_wire_starts_low_and_the_first_rising_edge_boots() {
+    // A separate register block is the reader's reset latch. Its bit 0
+    // powers up low, so a plain wire has no initial transition to deliver.
+    const READER: &str = r#"
+include "st31h320-chip.machine"
+machine "reader" {
+  space host { width = 32 }
+  object latch "st31.clk" { }
+  map host 0 size 0x28 = latch
+  instance se = st31h320()
+  wire latch.park0 -> se.sec.rst-pin
+}
+"#;
+    let catalog = common::catalog();
+    let mut options = catalog.build_options();
+    let mut flash = vec![0xff; 0x100];
+    flash.extend(service_probe(&[(22, [0; 3])]));
+    options.realize.media.insert("st31-flash", flash);
+    let mut m =
+        rsemu_core::machine::build("reader.machine", READER, catalog.registry(), &options).unwrap();
+    m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
+    assert_eq!(word(&m, 0x2000_1000), 0, "CPU held in reset");
+    assert_eq!(word(&m, 0x4000_2198) & 2, 0, "RST low");
+    m.space("host")
+        .unwrap()
+        .write(0x14, Width::U32, 1, MemAttrs::DEFAULT)
+        .unwrap();
+    m.run_for(GlobalTime::from_nanos(2_000_000)).unwrap();
+    assert_eq!(word(&m, 0x4000_2198) & 2, 2, "RST high");
+    assert_eq!(word(&m, 0x2000_1000), 112, "CPU entered user code");
+}
