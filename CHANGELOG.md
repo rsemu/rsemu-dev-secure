@@ -10,6 +10,31 @@ rsemu 0.0.29. For the history of this code before 0.1.0, see
 [rsemu's changelog](https://github.com/rsemu/rsemu/blob/master/CHANGELOG.md).
 
 ## [Unreleased]
+## [0.2.16](https://github.com/rsemu/rsemu-dev-secure/compare/v0.2.15...v0.2.16) - 2026-12-20
+
+### Added
+
+- *(st31)* sleep in WFE for the synthetic flash event wait
+- *(st31)* pause CPU clocks while selected AES or EDES operations run
+- *(st31)* drive IO0 and CLK pad pulls on resolved contact nets
+- *(ataes132a)* model public INFO and synthetic identity reads over SPI and I2C
+- *(st31)* check SRAM initialization and discard data on chip reset
+- *(st31)* call the registered flash delay from synthetic busy waits
+- *(st31)* compute code and data integrity CRCs on the SC000
+
+### Fixed
+
+- *(st31)* start the SRAM safe-state interval at the faulting read
+- *(st31)* abort flash copy services on a source bus alarm
+- *(st31)* retain the SRAM snapshot identity and bulk bus access
+- *(st31)* run the STABLE watchdog at half AutoRun
+- *(st31)* keep the watchdog frozen when restoring standby
+
+### Other
+
+- *(st31)* verify watchdog reload through the SEC step wire
+- *(st31)* initialize guest counters before flash callback reads
+- require rsemu-cpu-arm 0.4.12 for ST31 execution observers
 ## [0.2.15](https://github.com/rsemu/rsemu-dev-secure/compare/v0.2.14...v0.2.15) - 2026-12-20
 
 ### Added
