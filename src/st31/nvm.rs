@@ -12,6 +12,11 @@
 //! `docs/platforms/st31h320.md`, "Memory map" and "Flash". Flash is 64-byte pages,
 //! erased to `0xFF`; programming can only clear bits.
 //!
+//! With `cpu-hz` above 15 MHz, the user and system flash arrays add one
+//! wait state to each data read and each instruction halfword fetched.
+//! The core charges the base cycle. The NVM clock must be the CPU clock.
+//! With no frequency specified, both arrays use their direct memory paths.
+//!
 //! # The controller
 //!
 //! The registers at `0x4000_2400` are "driver-owned" in the hardware notes:
@@ -69,7 +74,7 @@
 //! **Not modelled**: encryption and EDC (invisible to software that does not
 //! corrupt flash), the user OTP's erase protection and `NVM_PROTECT`
 //! enforcement (the ROM checks ranges in software before every operation),
-//! wear, timing.
+//! wear, program and erase timing.
 //!
 //! # Loader door
 //!
@@ -85,6 +90,7 @@ use rsemu_core::error::{BusError, Error, Result};
 use rsemu_core::machine::Instance;
 use rsemu_core::machine::validate::{ClassSchema, PropSchema};
 use rsemu_core::props::{Props, ValueKind};
+use rsemu_core::sched::LazyHandle;
 use rsemu_core::space::{
     AccessConstraints, Mapping, MemAttrs, MemOps, MemResult, Perms, RamStore, Region, RegionRef,
     RomStore, RomWrite,
@@ -94,11 +100,14 @@ use rsemu_core::sync::{LockRank, Mutex};
 use rsemu_core::value::{Endian, Width};
 use rsemu_core::wire::{WireId, WireSource};
 
-use super::common::{self, Common};
+use super::common::{self, Common, Lazy};
 
 /// The class name a machine description writes.
 pub const CLASS_NAME: &str = "st31.nvm";
 const STATE_VERSION: u32 = 1;
+
+/// Approximate upper limit for single-cycle ST31 flash reads.
+const ZERO_WAIT_HZ: u64 = 15_000_000;
 
 /// The controller window.
 pub const REGISTER_BYTES: u64 = 0x1c;
@@ -151,12 +160,27 @@ struct Shared {
     common: Arc<Common>,
     state: Mutex<State>,
     flash: Arc<RamStore>,
+    sys: Arc<RomStore>,
+    read_clock: Option<Lazy>,
     otp: Mutex<Vec<u8>>,
     /// The NVM-protect event output.
     nvm_err: Mutex<Option<rsemu_core::wire::WireSource>>,
 }
 
 impl Shared {
+    /// Only the reader waits. The arrays have no countdown or pending
+    /// operation, so the scheduler's reader position suffices even when
+    /// two masters share a crystal.
+    fn wait_for_read(&self, attrs: MemAttrs) {
+        if !attrs.debug
+            && let Some(clock) = &self.read_clock
+            && let Some(handle) = clock.link.handle()
+        {
+            let now = handle.reader_tick(attrs.requester.0);
+            handle.stall_requester(attrs.requester.0, now.saturating_add(1));
+        }
+    }
+
     /// A program/erase of a protected area: `NVM_PROTECT_ERR` and the
     /// reaction, through `st31.sec`. Never with a lock held.
     fn protect_error(&self) {
@@ -167,19 +191,19 @@ impl Shared {
     }
 }
 
-/// Stores into the vendor area and system flash: read-only to user code.
-struct SysWrite(Arc<Shared>);
+/// The vendor area and system flash, read-only to user code.
+#[derive(Debug)]
+struct System(Arc<Shared>);
 
-impl fmt::Debug for SysWrite {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SysWrite").finish_non_exhaustive()
-    }
-}
-
-impl MemOps for SysWrite {
-    fn read(&self, _offset: u64, dst: &mut [u8], _attrs: MemAttrs) -> MemResult {
-        dst.fill(0xff);
+impl MemOps for System {
+    fn read(&self, offset: u64, dst: &mut [u8], attrs: MemAttrs) -> MemResult {
+        self.0.sys.read_at(offset, dst)?;
+        self.0.wait_for_read(attrs);
         Ok(())
+    }
+
+    fn steady_read(&self, _: u64, _: u64) -> bool {
+        true
     }
 
     fn write(&self, _offset: u64, _src: &[u8], attrs: MemAttrs) -> MemResult {
@@ -336,7 +360,7 @@ impl MemOps for Faux {
     }
 }
 
-/// The write side of user flash: every store goes through the controller.
+/// User flash. Every store goes through the controller.
 struct Program(Arc<Shared>);
 
 impl fmt::Debug for Program {
@@ -346,8 +370,14 @@ impl fmt::Debug for Program {
 }
 
 impl MemOps for Program {
-    fn read(&self, offset: u64, dst: &mut [u8], _attrs: MemAttrs) -> MemResult {
-        self.0.flash.read_at(offset, dst)
+    fn read(&self, offset: u64, dst: &mut [u8], attrs: MemAttrs) -> MemResult {
+        self.0.flash.read_at(offset, dst)?;
+        self.0.wait_for_read(attrs);
+        Ok(())
+    }
+
+    fn steady_read(&self, _: u64, _: u64) -> bool {
+        true
     }
 
     fn write(&self, offset: u64, src: &[u8], attrs: MemAttrs) -> MemResult {
@@ -454,7 +484,7 @@ impl Nvm {
     ///
     /// # Errors
     ///
-    /// A missing `sys-image`, an image of the wrong size, an unknown property.
+    /// An image of the wrong size, a zero frequency or an unknown property.
     pub fn new(props: &Props) -> Result<Nvm> {
         let mut r = props.reader();
         let flash = r
@@ -470,12 +500,18 @@ impl Nvm {
             .filter(|m| !m.is_empty())
             .map(|m| m.to_bytes());
         let seed: u64 = r.or("seed", 1u64)?;
+        let cpu_hz = r.or_range("cpu-hz", ZERO_WAIT_HZ, 1..=u64::MAX)?;
         r.finish()?;
         let sys = match sys {
             Some(image) => image.to_vec(),
             None => super::sysarea::build(seed),
         };
-        Nvm::build(flash.as_deref(), &sys, otp.as_deref())
+        Nvm::build_arrays(
+            flash.as_deref(),
+            &sys,
+            otp.as_deref(),
+            cpu_hz > ZERO_WAIT_HZ,
+        )
     }
 
     /// Build one from its images. Missing user flash or OTP is erased.
@@ -484,6 +520,15 @@ impl Nvm {
     ///
     /// An image larger than its array, or a system image that is not 28 KiB.
     pub fn build(flash: Option<&[u8]>, sys: &[u8], otp: Option<&[u8]>) -> Result<Nvm> {
+        Self::build_arrays(flash, sys, otp, false)
+    }
+
+    fn build_arrays(
+        flash: Option<&[u8]>,
+        sys: &[u8],
+        otp: Option<&[u8]>,
+        wait: bool,
+    ) -> Result<Nvm> {
         if sys.len() as u64 != SYS_BYTES {
             return Err(Error::Property(alloc::format!(
                 "the ST31 system image is {SYS_BYTES} bytes (0x0080_0000-0x0080_6FFF), not {}",
@@ -518,6 +563,8 @@ impl Nvm {
             common: Arc::new(Common::new()),
             state: Mutex::with_rank(LockRank::DEVICE, State::default()),
             flash: Arc::clone(&store),
+            sys: Arc::new(RomStore::from_slice(sys)),
+            read_clock: wait.then(Lazy::new),
             otp: Mutex::with_rank(LockRank::DEVICE, otp_bytes),
             nvm_err: Mutex::with_rank(LockRank::WIRE, None),
         });
@@ -531,12 +578,17 @@ impl Nvm {
             4,
             Arc::new(Faux(Arc::clone(&shared))) as Arc<dyn MemOps>,
         ));
-        let read_side: RegionRef = Arc::new(Region::ram("nvm.flash.array", store));
-        let write_side: RegionRef = Arc::new(Region::io(
-            "nvm.flash.program",
-            FLASH_BYTES,
-            Arc::new(Program(Arc::clone(&shared))) as Arc<dyn MemOps>,
-        ));
+        // A direct span bypasses MemOps. Keep it for single-cycle arrays
+        // and route timed reads through the device, retaining the same
+        // widths and alignment on the read side in either case.
+        let user: Arc<dyn MemOps> = Arc::new(Program(Arc::clone(&shared)));
+        let read_side = if wait {
+            Region::io("nvm.flash.array", FLASH_BYTES, Arc::clone(&user))
+                .with_constraints(AccessConstraints::ANY)
+        } else {
+            Region::ram("nvm.flash.array", store)
+        };
+        let write_side = Region::io("nvm.flash.program", FLASH_BYTES, user);
         let flash: RegionRef = Arc::new(Region::container(
             "nvm.flash",
             FLASH_BYTES,
@@ -545,16 +597,14 @@ impl Nvm {
                 Mapping::new(write_side, 0).with_perms(Perms::WRITE),
             ],
         ));
-        let sys_read: RegionRef = Arc::new(Region::rom(
-            "nvm.sys.array",
-            Arc::new(RomStore::from_slice(sys)),
-            RomWrite::Ignore,
-        ));
-        let sys_write: RegionRef = Arc::new(Region::io(
-            "nvm.sys.protect",
-            SYS_BYTES,
-            Arc::new(SysWrite(Arc::clone(&shared))) as Arc<dyn MemOps>,
-        ));
+        let system: Arc<dyn MemOps> = Arc::new(System(Arc::clone(&shared)));
+        let sys_read = if wait {
+            Region::io("nvm.sys.array", SYS_BYTES, Arc::clone(&system))
+                .with_constraints(AccessConstraints::ANY)
+        } else {
+            Region::rom("nvm.sys.array", Arc::clone(&shared.sys), RomWrite::Ignore)
+        };
+        let sys_write = Region::io("nvm.sys.protect", SYS_BYTES, system);
         let sys: RegionRef = Arc::new(Region::container(
             "nvm.sys",
             SYS_BYTES,
@@ -611,6 +661,30 @@ impl Device for Nvm {
         Ok(())
     }
 
+    fn is_lazy(&self) -> bool {
+        self.shared.read_clock.is_some()
+    }
+
+    fn attach_lazy(&self, handle: LazyHandle) {
+        if let Some(clock) = &self.shared.read_clock {
+            clock.attach(handle);
+        }
+    }
+
+    fn current_tick(&self) -> u64 {
+        self.shared.read_clock.as_ref().map_or(0, Lazy::tick)
+    }
+
+    fn advance_to(&self, tick: u64) {
+        if let Some(clock) = &self.shared.read_clock {
+            clock.publish(tick, None);
+        }
+    }
+
+    fn quiet_between_events(&self) -> bool {
+        true
+    }
+
     fn reset(&self, _kind: ResetKind) {
         // The arrays are non-volatile; the controller, NVM_PROTECT included
         // (POR/RST 0x0000 in the register map), goes back to its reset state.
@@ -651,6 +725,11 @@ impl Device for Nvm {
             .map_err(|_| Error::State("flash".into()))?;
         self.shared.otp.lock().copy_from_slice(otp);
         *self.shared.state.lock() = st;
+        // No operation survives the access. Only the CPU carries cycle
+        // debt, and the scheduler supplies the next reader's position.
+        if let Some(clock) = &self.shared.read_clock {
+            clock.publish(0, None);
+        }
         Ok(())
     }
 
@@ -697,6 +776,12 @@ pub static CLASS: DeviceClass = DeviceClass {
     version: STATE_VERSION,
     summary: "ST31 user flash, vendor area, vendor OTP and the flash controller the ROM drives",
     properties: &[
+        PropertySpec {
+            name: "cpu-hz",
+            kind: ValueKind::Uint,
+            required: false,
+            summary: "CPU frequency in Hz, one extra flash read cycle above 15 MHz (use the CPU clock, no wait if omitted)",
+        },
         PropertySpec {
             name: "image",
             kind: ValueKind::Media,
@@ -748,6 +833,7 @@ pub fn bind(bindings: &mut rsemu_core::machine::Bindings) -> Result<()> {
 pub fn schema() -> ClassSchema {
     common::ports(
         ClassSchema::new(CLASS_NAME)
+            .prop(PropSchema::new("cpu-hz", ValueKind::Uint).range(1, u64::MAX))
             .prop(PropSchema::new("image", ValueKind::Media))
             .prop(PropSchema::new("sys-image", ValueKind::Media))
             .prop(PropSchema::new("seed", ValueKind::Uint))
@@ -767,6 +853,10 @@ pub fn schema() -> ClassSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsemu_core::clock::{ClockForest, Rational};
+    use rsemu_core::props::Value;
+    use rsemu_core::sched::{Budget, Consumed, LazyDevice, Runnable, Scheduler, TickCursor};
+    use rsemu_core::space::{AccessPurpose, AddressSpace, RequesterId};
 
     fn nvm() -> Nvm {
         Nvm::build(None, &[0u8; SYS_BYTES as usize], None).unwrap()
@@ -782,6 +872,116 @@ mod tests {
         Program(Arc::clone(&n.shared))
             .write(off, bytes, MemAttrs::DEFAULT)
             .unwrap();
+    }
+
+    struct Memory(Arc<Nvm>);
+
+    impl LazyDevice for Memory {
+        fn current_tick(&self) -> u64 {
+            self.0.current_tick()
+        }
+
+        fn advance_to(&mut self, tick: u64) {
+            self.0.advance_to(tick);
+        }
+    }
+
+    /// A bus master with a real scheduler cursor. Outside a run even a
+    /// timed array has nobody to charge, just like a debugger's access.
+    struct Probe {
+        space: AddressSpace,
+        cursor: Arc<Mutex<Option<TickCursor>>>,
+        wait: bool,
+    }
+
+    impl Runnable for Probe {
+        fn run(&mut self, budget: Budget) -> Consumed {
+            let cursor = self.cursor.lock().clone().unwrap();
+            let master = MemAttrs::DEFAULT.with_requester(RequesterId(1));
+            let mut tick = cursor.anchor();
+            for addr in [0x0010_0000, 0x0080_0000] {
+                for (purpose, width) in [
+                    (AccessPurpose::DATA, Width::U32),
+                    (AccessPurpose::FETCH, Width::U16),
+                ] {
+                    let attrs = master.with_purpose(purpose);
+                    tick += 1; // the master pays the base cycle
+                    cursor.set(tick);
+                    let debug = self
+                        .space
+                        .read(addr, width, attrs.with_debug(true))
+                        .unwrap();
+                    assert_eq!(cursor.take_stall(), 0);
+                    assert_eq!(self.space.read(addr, width, attrs), Ok(debug));
+                    let until = cursor.take_stall();
+                    assert_eq!(until, if self.wait { tick + 1 } else { 0 });
+                    tick = tick.max(until);
+                }
+            }
+            // Stores retain the controller protocol and never owe the
+            // extra read cycle, including the programming read-modify-write.
+            self.space
+                .write(0x4000_2400, Width::U32, 1, master)
+                .unwrap();
+            self.space
+                .write(0x0010_0000, Width::U8, 0x3f, master)
+                .unwrap();
+            self.space
+                .write(0x0010_0000, Width::U8, 0xf0, master)
+                .unwrap();
+            assert_eq!(cursor.take_stall(), 0);
+            Consumed::new(budget.ticks)
+        }
+    }
+
+    #[test]
+    fn flash_read_waits_start_above_15_mhz() {
+        let with_hz = |hz| Nvm::new(&Props::new().with("cpu-hz", Value::Uint(hz)));
+        assert!(with_hz(0).is_err());
+        for (hz, wait) in [
+            (None, false),
+            (Some(15_000_000), false),
+            (Some(15_000_001), true),
+            (Some(27_500_000), true),
+        ] {
+            let n = Arc::new(hz.map_or_else(|| Nvm::new(&Props::new()), with_hz).unwrap());
+            assert_eq!(n.is_lazy(), wait);
+            let space = AddressSpace::new("mem", 32);
+            for (name, addr) in [
+                ("flash", 0x0010_0000),
+                ("sys", 0x0080_0000),
+                ("regs", 0x4000_2400),
+            ] {
+                space.topology().map(n.region(name).unwrap(), addr).unwrap();
+            }
+            for addr in [0x0010_0000, 0x0080_0000] {
+                assert!(space.steady_read(addr, Width::U32));
+                assert!(space.steady_fetch(addr, Width::U16));
+                assert_eq!(space.direct_span(addr, 4, Perms::RX).is_some(), !wait);
+            }
+            let mut forest = ClockForest::new();
+            let rate = Rational::new(hz.unwrap_or(27_500_000), 1).unwrap();
+            let cpu = forest.add_oscillator("cpu", rate).unwrap();
+            let mut sched = Scheduler::new(forest, Default::default());
+            let cursor = Arc::new(Mutex::new(None));
+            let probe = Probe {
+                space,
+                cursor: Arc::clone(&cursor),
+                wait,
+            };
+            let id = sched.add_runnable(cpu, Box::new(probe));
+            sched.bind_requester(id, 1).unwrap();
+            *cursor.lock() = Some(sched.runnable_cursor(id).unwrap());
+            if n.is_lazy() {
+                let lazy = sched.add_lazy_device(cpu, Box::new(Memory(Arc::clone(&n))));
+                n.attach_lazy(sched.lazy_handle(lazy).unwrap());
+            }
+            sched.run_quantum().unwrap();
+            assert_eq!(n.flash_bytes()[0], 0x30);
+            // Timing is configuration. A timed and untimed array use
+            // exactly the same snapshot layout.
+            common::assert_round_trip(&*n, &nvm());
+        }
     }
 
     /// The ROM's page program, then page and block erase, in the order the
