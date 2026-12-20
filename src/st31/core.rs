@@ -34,7 +34,7 @@
 //! takes NMIs installs its own vector table first.
 //!
 //! **System-area slots** (vendor convention: arguments in `r0`–`r2`, status
-//! in `r0`, 0 for success; `0x80` for a target outside user flash, as the
+//! in `r0`, 0 for success; `0x80` outside writable user flash, as the
 //! vendor's range-checked wrappers answer):
 //!
 //! | Entry | Service |
@@ -183,17 +183,24 @@ impl Core {
             self.write(a, Width::U32, u32::MAX);
         }
         self.write(0x2000_01c4, Width::U32, FLASH_START);
-        self.write(0x2000_01c8, Width::U32, FLASH_START + 0x7f);
+        self.write(
+            0x2000_01c8,
+            Width::U32,
+            FLASH_START + super::nvm::USER_OTP_BYTES - 1,
+        );
         self.inner.set_pc(USER_ENTRY);
     }
 
-    fn in_flash(start: u32, len: u32) -> bool {
-        start >= FLASH_START && u64::from(start) + u64::from(len) <= u64::from(FLASH_END)
+    fn writable_flash(start: u32, len: u32) -> bool {
+        // The synthetic system area reserves the first two user pages.
+        // Test the whole span, including the aligned base of an erase.
+        start >= FLASH_START + super::nvm::USER_OTP_BYTES
+            && u64::from(start) + u64::from(len) <= u64::from(FLASH_END)
     }
 
     fn erase(&self, addr: u32, unit: u32, mode: u32, sector: bool) -> u32 {
         let base = addr & !(unit - 1);
-        if !Core::in_flash(base, unit) {
+        if !Core::writable_flash(base, unit) {
             return 0x80;
         }
         if sector {
@@ -209,7 +216,7 @@ impl Core {
     }
 
     fn program(&self, src: Source, len: u32, dst: u32) -> u32 {
-        if !Core::in_flash(dst, len) {
+        if !Core::writable_flash(dst, len) {
             return 0x80;
         }
         let bytes: Vec<u8> = match src {

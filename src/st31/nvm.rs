@@ -68,13 +68,13 @@
 //! on `0x0080_7FBD`. That shows the vendor
 //! code *attempts* the write in some life-cycle states, not that silicon
 //! accepts it. The path exists only with the vendor system-area image (the
-//! stand-in's slot returns 0), and the firmware observed calling it does so
+//! stand-in refuses the call), and the firmware observed calling it does so
 //! only on a recovery path and ignores the result.
 //!
-//! **Not modelled**: encryption and EDC (invisible to software that does not
-//! corrupt flash), the user OTP's erase protection and `NVM_PROTECT`
-//! enforcement (the ROM checks ranges in software before every operation),
-//! wear, program and erase timing.
+//! The first two user pages support one-way programming. Erasing any unit
+//! that covers them raises the NVM protection event and leaves it intact.
+//! The sector mapping of `NVM_PROTECT` remains unknown for this part.
+//! Encryption, EDC, wear, program timing and erase timing are unmodelled.
 //!
 //! # Loader door
 //!
@@ -119,6 +119,8 @@ pub const SYS_BYTES: u64 = 0x7000;
 pub const PROTECTED_BYTES: u64 = 0xf80;
 /// Vendor OTP.
 pub const OTP_BYTES: u64 = 0x80;
+/// First two pages of the user array. Separate from the vendor OTP.
+pub(super) const USER_OTP_BYTES: u32 = 128;
 /// A page.
 pub const PAGE: u64 = 64;
 
@@ -385,6 +387,10 @@ impl MemOps for Program {
             return self.0.flash.write_at(offset, src);
         }
         match self.0.mode(offset) {
+            Ok(Some((base, _))) if base < u64::from(USER_OTP_BYTES) => {
+                self.0.protect_error();
+                Ok(())
+            }
             Ok(Some((base, len))) => {
                 let len = len.min(FLASH_BYTES - base);
                 self.0.flash.fill(base, len, 0xff)

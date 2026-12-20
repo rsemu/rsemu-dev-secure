@@ -399,3 +399,35 @@ fn idle_service_sleeps_until_io_and_leaves_unread_input_alone() {
         assert_eq!(word(&m, 0x4000_251c), 0x5a);
     }
 }
+
+#[test]
+fn flash_services_respect_the_reserved_prefix_and_whole_erase_units() {
+    let m = services(&[
+        (9, [0, 0x0010_007f, 0]),
+        (3, [0x0010_007f, 0, 0]),
+        (4, [0x0010_00ff, 0, 0]),
+        (5, [0x0010_7fff, 0, 0]),
+        (8, [0x1234_5678, 0x0010_0080, 0]),
+        (8, [0, 0x0014_fffe, 0]),
+    ]);
+    for (i, result) in [0x80, 0x80, 0x80, 0x80, 0, 0x80].into_iter().enumerate() {
+        assert_eq!(word(&m, 0x2000_1000 + 4 * i as u32), result);
+    }
+    assert_eq!(word(&m, 0x0010_007c), u32::MAX);
+    assert_eq!(word(&m, 0x0010_0080), 0x1234_5678);
+    assert_eq!(word(&m, 0x0014_fffc), u32::MAX);
+}
+
+#[test]
+fn programming_user_otp_clears_bits_and_an_erase_raises_the_protection_event() {
+    let m = services(&[]);
+    let mem = m.space("se.mem").unwrap();
+    for (mode, value) in [(1, 0x1234_5678), (1, 0xffff_0000), (2, 0)] {
+        mem.write(0x4000_2400, Width::U32, mode, MemAttrs::DEFAULT)
+            .unwrap();
+        mem.write(0x0010_0040, Width::U32, value, MemAttrs::DEFAULT)
+            .unwrap();
+    }
+    assert_eq!(word(&m, 0x0010_0040), 0x1234_0000);
+    assert_ne!(word(&m, 0x4000_218c) & (1 << 4), 0);
+}
