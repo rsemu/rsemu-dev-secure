@@ -60,12 +60,22 @@ fn board() -> Machine {
 /// The catalog board, with `probe` at the user-code entry point `0x100` and
 /// the reader's end of the ISO 7816 link.
 fn board_with(probe: &[u8]) -> (Machine, Arc<LinkEnd>) {
+    board_with_images(probe, [])
+}
+
+fn board_with_images(
+    probe: &[u8],
+    images: impl IntoIterator<Item = (&'static str, Vec<u8>)>,
+) -> (Machine, Arc<LinkEnd>) {
     let catalog = common::catalog();
     let entry = catalog.machine("st31h320").expect("in the catalog");
     let mut flash = vec![0xffu8; 0x100 + probe.len()];
     flash[0x100..].copy_from_slice(probe);
     let mut options = catalog.build_options();
     options.realize.media.insert("st31-flash", flash);
+    for (name, image) in images {
+        options.realize.media.insert(name, image);
+    }
     let link = rsemu_bus::uart::links::open(&options.realize.hosts, "iso7816").expect("link");
     let m = rsemu_core::machine::build(entry.name, entry.source, catalog.registry(), &options)
         .unwrap_or_else(|e| panic!("does not realize: {e}"));
@@ -164,7 +174,7 @@ fn standby_stops_the_clocks_and_a_character_on_io_wakes_it() {
 
 /// Call each stand-in from Thumb code with three arguments. Store r0 after
 /// each return at 0x2000_1000, then park. The literal pool follows each call.
-fn services(calls: &[(u32, [u32; 3])]) -> Machine {
+fn service_probe(calls: &[(u32, [u32; 3])]) -> Vec<u8> {
     // Stop the watchdog as in probe.s. ldr r4, =WDT_CTRL; movs r5, #2;
     // str r5, [r4]; b past the literal.
     let mut code = vec![0x01, 0x4c, 2, 0x25, 0x25, 0x60, 1, 0xe0, 8, 0x2b, 0, 0x40];
@@ -184,11 +194,49 @@ fn services(calls: &[(u32, [u32; 3])]) -> Machine {
         }
     }
     code.extend(0xe7feu16.to_le_bytes());
-    let (mut m, _) = board_with(&code);
-    // Each service can consume an entire scheduler slice.
-    m.run_for(GlobalTime::from_nanos((calls.len() as u64 + 4) * 1_000_000))
-        .unwrap();
+    code
+}
+
+fn services(calls: &[(u32, [u32; 3])]) -> Machine {
+    let (mut m, _) = board_with(&service_probe(calls));
+    // The reset entry and every ready call fit in the first quantum.
+    m.run_quantum().unwrap();
     m
+}
+
+#[test]
+fn reset_service_waits_for_the_stand_in_instruction() {
+    let (mut m, _) = board_with(&0xe7feu16.to_le_bytes());
+    // At 27.5 MHz the first two ticks read the vectors. Ending the
+    // budget here must not service the branch before the CPU executes it.
+    m.step_until(GlobalTime::from_nanos(73)).unwrap();
+    assert_eq!(word(&m, 0x2000_0070), 0);
+    // Three more ticks execute the hidden B . and run the loader.
+    m.step_until(GlobalTime::from_nanos(182)).unwrap();
+    assert_eq!(word(&m, 0x2000_0070), 0xb5);
+}
+
+#[test]
+fn supplied_rom_and_system_area_execute_their_own_entries() {
+    // Reset in the readable ROM sets r6 to a marker, then enters user flash.
+    let mut rom = vec![0xff; 0x3800];
+    rom[..4].copy_from_slice(&0x2000_2800u32.to_le_bytes());
+    rom[4..8].copy_from_slice(&0x101u32.to_le_bytes());
+    rom[0x100..0x108].copy_from_slice(&[
+        0x33, 0x26, 1, 0x4b, 0x18, 0x47, 0xc0, 0x46, // MOVS r6,#0x33; LDR r3; BX r3; NOP
+    ]);
+    rom[0x108..0x10c].copy_from_slice(&0x0010_0101u32.to_le_bytes());
+    // Slot 22 returns the ROM's marker. Slot 21 parks in the supplied
+    // image, with no stand-in NOP after its branch.
+    let mut sys = vec![0xff; 0x7000];
+    sys[0x6ee8..0x6eec].copy_from_slice(&[0x30, 0x46, 0x70, 0x47]); // MOV r0,r6; BX lr
+    sys[0x6ee4..0x6ee6].copy_from_slice(&0xe7feu16.to_le_bytes());
+    let code = service_probe(&[(22, [0; 3]), (21, [0; 3]), (22, [0; 3])]);
+    let (mut m, _) = board_with_images(&code, [("st31-rom", rom), ("st31-sys", sys)]);
+    m.run_quantum().unwrap();
+    assert_eq!(word(&m, 0x2000_1000), 0x33);
+    assert_eq!(word(&m, 0x2000_1004), 0);
+    assert_eq!(word(&m, 0x2000_1008), 0);
 }
 
 #[test]
@@ -237,17 +285,26 @@ fn system_information_reports_the_installed_chip_and_inclusive_memory_limits() {
 
 #[test]
 fn flash_wait_returns_only_for_a_matching_status_bit() {
-    // The final service has no matching bit. Its caller must stay parked.
-    let m = services(&[
+    // The last wait needs a scan completion. The first three are ready.
+    let mut m = services(&[
         (17, [0x40, 0, 0]),
         (18, [0x40, 0, 0]),
         (19, [0x40, 0, 0]),
         (22, [0; 3]),
-        (19, [0x08, 0, 0]),
+        (19, [0x20, 0, 0]),
         (22, [0; 3]),
     ]);
     assert_eq!(word(&m, 0x2000_100c), 0x70);
     assert_eq!(word(&m, 0x2000_1014), 0);
+    m.run_quantum().unwrap();
+    assert_eq!(word(&m, 0x2000_1014), 0, "still waiting");
+    // Start a scan. FSOP[5] sets FSTAT[5], releasing the waiting slot.
+    m.space("se.mem")
+        .unwrap()
+        .write(0x4000_2410, Width::U32, 0x20, MemAttrs::DEFAULT)
+        .unwrap();
+    m.run_quantum().unwrap();
+    assert_eq!(word(&m, 0x2000_1014), 0x70);
 }
 
 #[test]
@@ -285,9 +342,8 @@ fn accelerator_completion_wakes_the_core_after_busy_is_observed() {
         code.extend(ctrl.to_le_bytes());
         code.extend(0x2000_1000u32.to_le_bytes());
         let (mut m, _) = board_with(&code);
-        // Step inside the default 1 ms quantum, first to finish the reset
-        // stand-in, then far enough to launch but not finish the command.
-        m.step_until(GlobalTime::from_nanos(1_000)).unwrap();
+        // Step inside the default 1 ms quantum, far enough to launch
+        // the command while it is still busy.
         m.step_until(GlobalTime::from_nanos(5_000)).unwrap();
         assert_eq!(word(&m, 0x2000_1000), 1);
         assert_eq!(word(&m, ctrl + 8), 1);

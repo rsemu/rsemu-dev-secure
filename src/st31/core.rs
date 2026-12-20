@@ -11,20 +11,16 @@
 //!   (`docs/platforms/st31h320.md`, "Vendor services") — when the board
 //!   has no image of the system area ([`sysarea`](super::sysarea)).
 //!
-//! Rather than putting code of our own there, which would be an
-//! implementation of ST's routines in their instruction set, those entry
-//! points hold a branch-to-self (`b .`, the only instruction either stand-in
-//! contains), and this class — which **is** rsemu's `cpu.arm.v7m`, every
-//! property, pin and behaviour forwarded — checks after each run slice
-//! whether the core is sitting on one of them. If it is, the service runs
-//! here, in Rust, against the core's registers and the machine's bus, and the
-//! core is sent on: to the caller (`lr`) with the result in `r0`, or, for the
-//! reset entry, to the user code.
+//! Each stand-in holds `b .; nop`. The wrapped `cpu.arm.v7m` core calls
+//! back after executing the branch at one of these addresses, charging
+//! its fetch and branch cycles. The service runs here in Rust against the
+//! core's registers and the machine's bus. Execution continues in the same
+//! budget at the caller (`lr`) with the result in `r0`, or at user code for
+//! the reset entry.
 //!
-//! A core that reaches a trap spins on it until its slice ends, so a service
-//! takes up to one slice of virtual time; the vendor routines take time too.
-//! Nothing traps unless the instruction at the entry point is the stand-in's
-//! `b .`: with the vendor's system-area image in place its real table runs.
+//! A status wait with no matching bit stays at its branch until a later
+//! budget. Interrupts can still preempt the wait. Other instructions at
+//! the entry points execute normally, including a board's own service table.
 //!
 //! # The services
 //!
@@ -137,20 +133,19 @@ impl Core {
         }
     }
 
-    /// If the core sits on a stand-in entry point, run its service.
-    fn service(&self) {
-        let pc = self.inner.pc() & !1;
-        let is_slot = (SLOTS..SLOTS + 4 * SLOT_COUNT).contains(&pc) && pc.is_multiple_of(4);
-        if pc != RESET_ENTRY && !is_slot {
-            return;
-        }
-        // Only a stand-in's `b .` is ours to answer. A debug read: an
-        // ordinary data read of the hidden ROM is a bad address.
+    fn service_entry(pc: u32) -> bool {
+        pc == RESET_ENTRY || ((SLOTS..SLOTS + 4 * SLOT_COUNT).contains(&pc) && pc.is_multiple_of(4))
+    }
+
+    fn service(&self, pc: u32) {
+        // The core just executed B . Check the whole stand-in so that a
+        // supplied image can park here too. The hidden ROM rejects ordinary
+        // data reads, and a debug read adds no flash wait state.
         let here = self
             .inner
             .space()
-            .and_then(|s| s.read(u64::from(pc), Width::U16, MemAttrs::DEBUG).ok());
-        if here != Some(u64::from(SPIN)) {
+            .and_then(|s| s.read(u64::from(pc), Width::U32, MemAttrs::DEBUG).ok());
+        if here != Some(0x46c0_0000 | u64::from(SPIN)) {
             return;
         }
         if pc == RESET_ENTRY {
@@ -288,9 +283,11 @@ impl Device for Core {
     }
 
     fn run(&self, budget: Budget) -> Consumed {
-        let consumed = Device::run(&*self.inner, budget);
-        self.service();
-        consumed
+        Consumed::new(self.inner.run_budget_with_self_branch(
+            budget.ticks,
+            Self::service_entry,
+            |pc| self.service(pc),
+        ))
     }
 }
 
